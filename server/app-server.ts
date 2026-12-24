@@ -15,6 +15,7 @@ import {
   installTracker,
   readInstallSql,
   readUninstallSql,
+  uninstallTracker,
   updateTrackerSettings,
 } from './tracker.js';
 import type { ChangeSource, ColorTab, EnvId, SslMode } from './types.js';
@@ -261,6 +262,17 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
           return;
         }
         const result = await installTracker(body.envId || 'local');
+        sendJson(res, result);
+        return;
+      }
+
+      if (pathname === '/api/tracker/uninstall' && method === 'POST') {
+        const body = await readJsonBody<{ envId: EnvId; confirm: boolean }>(req);
+        if (!body.confirm) {
+          sendError(res, 'Confirmation required to uninstall tracker triggers', 400);
+          return;
+        }
+        const result = await uninstallTracker(body.envId || 'local');
         sendJson(res, result);
         return;
       }

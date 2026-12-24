@@ -17,6 +17,7 @@ interface Props {
   error: string | null;
   sampleBanner?: string | null;
   onExitSample?: () => void;
+  onStartTour?: () => void;
   onConfigureConnection: () => void;
   activeTab: ColorTab;
   onChangeTab: (tab: ColorTab) => void;
@@ -121,6 +122,7 @@ export function DataDiffGrid({
   error,
   sampleBanner,
   onExitSample,
+  onStartTour,
   onConfigureConnection,
   activeTab,
   onChangeTab,
@@ -208,6 +210,11 @@ export function DataDiffGrid({
         <div className="banner" role="status">
           <Zap size={16} className="b-ic" />
           <p>{sampleBanner}</p>
+          {onStartTour && (
+            <button type="button" className="btn sm" onClick={onStartTour}>
+              Start tour
+            </button>
+          )}
           <button type="button" className="btn primary sm" onClick={onConfigureConnection}>
             Connect database
           </button>
@@ -410,7 +417,7 @@ export function DataDiffGrid({
           </label>
         </div>
 
-        <div className="controls">
+        <div className="controls" data-tour="tabs">
           <div className="tabs" role="group" aria-label="Show rows">
             {tabs.map((t) => (
               <button
@@ -467,6 +474,11 @@ export function DataDiffGrid({
         <div className="banner" role="status">
           <Zap size={16} className="b-ic" />
           <p>{sampleBanner}</p>
+          {onStartTour && (
+            <button type="button" className="btn sm" onClick={onStartTour}>
+              Start tour
+            </button>
+          )}
           <button type="button" className="btn primary sm" onClick={onConfigureConnection}>
             Connect database
           </button>
@@ -489,7 +501,7 @@ export function DataDiffGrid({
       )}
 
       {!isView && !data.trackerAttached && (
-        <div className="banner">
+        <div className="banner" data-tour="tracker">
           <Zap size={16} className="b-ic" />
           <p>
             <b>{data.tableName} isn’t tracked yet.</b> Attach the trigger and PgLens will start highlighting added, changed, and deleted rows from now on.
@@ -542,7 +554,7 @@ export function DataDiffGrid({
         ) : null}
       </div>
 
-      <div className="grid-wrap" aria-busy={loading}>
+      <div className="grid-wrap" aria-busy={loading} data-tour="grid">
         {loading && <div className="grid-loading-bar" role="status" aria-label="Loading rows" />}
         {displayedRows.length === 0 ? (
           <div className="no-rows">

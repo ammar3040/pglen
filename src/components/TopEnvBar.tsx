@@ -1,12 +1,19 @@
+import { useEffect, useState } from 'react';
 import {
-  Menu,
+  Copy,
+  Info,
+  Minus,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
   PlugZap,
   ShieldAlert,
   SlidersHorizontal,
+  Square,
   Sun,
+  X,
 } from 'lucide-react';
 import pgLensLogo from '../assets/pglens-pg-icon.svg';
 import type { AppearancePrefs } from '../theme';
@@ -26,6 +33,7 @@ interface Props {
   panelOpen: boolean;
   onTogglePanel: () => void;
   onOpenAppearance: () => void;
+  onOpenAbout: () => void;
   onOpenConnections: () => void;
   onOpenTracker: () => void;
   onToggleSidebar: () => void;
@@ -56,28 +64,100 @@ export function TopEnvBar({
   panelOpen,
   onTogglePanel,
   onOpenAppearance,
+  onOpenAbout,
   onOpenConnections,
   onOpenTracker,
   onToggleSidebar,
   sidebarOpen,
   sampleActive = false,
 }: Props) {
+  const bridge = typeof window !== 'undefined' ? window.pglensWindow : undefined;
+  const isDesktop = Boolean(bridge?.isDesktop);
+  const isMac = isDesktop && bridge?.platform === 'darwin';
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let alive = true;
+    void bridge
+      .isMaximized()
+      .then((maxed) => {
+        if (alive) setIsMaximized(Boolean(maxed));
+      })
+      .catch(() => undefined);
+    const unsub = bridge.onMaximizeChange((maxed) => {
+      if (alive) setIsMaximized(maxed);
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [bridge]);
+
   const current = connections.find((c) => c.id === activeEnv);
   const dotClass = (conn: SafeConnectionProfile) => {
     const tier = conn.tier === 'live' ? 'live' : conn.tier === 'staging' ? 'staging' : 'local';
     return `dot ${tier}${conn.configured ? '' : ' unconfigured'}`;
   };
 
+  const handleTitlebarDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (!bridge) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, select, input, a, .envs, .tb-actions, .win-controls, .mac-controls')) {
+      return;
+    }
+    void bridge.toggleMaximize().then((maxed) => setIsMaximized(Boolean(maxed)));
+  };
+
   return (
-    <header className="titlebar">
+    <header
+      className={`titlebar${isDesktop ? ' is-desktop' : ''}${isMac ? ' is-mac' : ''}`}
+      onDoubleClick={handleTitlebarDoubleClick}
+    >
+      {isMac && (
+        <div className="mac-controls" role="group" aria-label="Window controls">
+          <button
+            type="button"
+            className="mac-dot close"
+            aria-label="Close window"
+            title="Close"
+            onClick={() => bridge?.close()}
+          >
+            <X size={8} strokeWidth={2.5} />
+          </button>
+          <button
+            type="button"
+            className="mac-dot min"
+            aria-label="Minimize window"
+            title="Minimize"
+            onClick={() => bridge?.minimize()}
+          >
+            <Minus size={8} strokeWidth={2.5} />
+          </button>
+          <button
+            type="button"
+            className="mac-dot max"
+            aria-label={isMaximized ? 'Restore window' : 'Zoom window'}
+            title={isMaximized ? 'Restore' : 'Zoom'}
+            onClick={() => {
+              void bridge?.toggleMaximize().then((maxed) => setIsMaximized(Boolean(maxed)));
+            }}
+          >
+            <Square size={6.5} strokeWidth={2.5} />
+          </button>
+        </div>
+      )}
+
       <button
         type="button"
-        className="icon-btn menu-btn"
+        className="icon-btn"
         onClick={onToggleSidebar}
-        aria-label={sidebarOpen ? 'Hide tables' : 'Show tables'}
+        aria-label={sidebarOpen ? 'Close left sidebar' : 'Open left sidebar'}
+        aria-pressed={sidebarOpen}
         aria-expanded={sidebarOpen}
+        title={sidebarOpen ? 'Close left sidebar (Tables)' : 'Open left sidebar (Tables)'}
       >
-        <Menu size={16} />
+        {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
       </button>
 
       <div className="brand">
@@ -93,7 +173,7 @@ export function TopEnvBar({
         </span>
       )}
 
-      <div className="envs" role="group" aria-label="Environment">
+      <div className="envs" role="group" aria-label="Environment" data-tour="envs">
         {connections.map((conn) => {
           const isActive = conn.id === activeEnv;
           return (
@@ -156,6 +236,7 @@ export function TopEnvBar({
             type="button"
             className="btn warn sm"
             onClick={onOpenTracker}
+            aria-label="Setup Triggers"
             title="Install PostgreSQL cell-level change tracking triggers"
           >
             <ShieldAlert size={14} />
@@ -212,13 +293,61 @@ export function TopEnvBar({
         <button
           type="button"
           className="icon-btn"
+          aria-label="About PgLens"
+          onClick={onOpenAbout}
+          title="About PgLens, Security & Updates"
+        >
+          <Info size={16} />
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn"
           aria-label="Appearance settings"
           onClick={onOpenAppearance}
-          title="Appearance"
+          title="Appearance & Updates"
         >
           <SlidersHorizontal size={16} />
         </button>
       </div>
+
+      {isDesktop && !isMac && (
+        <div className="win-controls" role="group" aria-label="Window controls">
+          <button
+            type="button"
+            className="win-btn"
+            aria-label="Minimize window"
+            title="Minimize"
+            onClick={() => bridge?.minimize()}
+          >
+            <Minus size={14} strokeWidth={1.7} />
+          </button>
+          <button
+            type="button"
+            className="win-btn"
+            aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
+            title={isMaximized ? 'Restore' : 'Maximize'}
+            onClick={() => {
+              void bridge?.toggleMaximize().then((maxed) => setIsMaximized(Boolean(maxed)));
+            }}
+          >
+            {isMaximized ? (
+              <Copy size={11.5} strokeWidth={1.7} />
+            ) : (
+              <Square size={11.5} strokeWidth={1.7} />
+            )}
+          </button>
+          <button
+            type="button"
+            className="win-btn close"
+            aria-label="Close window"
+            title="Close"
+            onClick={() => bridge?.close()}
+          >
+            <X size={14.5} strokeWidth={1.8} />
+          </button>
+        </div>
+      )}
     </header>
   );
 }

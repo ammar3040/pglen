@@ -1,7 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { createUpdateController, type Updater } from '../electron/update-controller.js';
+import {
+  createReleaseNotifier,
+  createUpdateController,
+  type ReleaseNotice,
+  type Updater,
+} from '../electron/update-controller.js';
 class FakeUpdater extends EventEmitter implements Updater {
   autoDownload = true; autoInstallOnAppQuit = true; allowDowngrade = true; allowPrerelease = true;
   available = true; failed = false; checks = 0; downloads = 0; installs = 0;
@@ -51,4 +56,84 @@ test('no new release informs manual user, never downloads', async () => {
 test('overlapping checks do not start multiple downloads', async () => {
   const f = fixture([true, false]); await Promise.all([f.controller.check(), f.controller.check(true)]);
   assert.equal(f.updater.checks, 1); assert.equal(f.updater.downloads, 1);
+});
+
+test('release notifier prefers direct installers for windows, macos, and linux via GitHub', async () => {
+  const payload = {
+    tag_name: 'v1.0.4',
+    body: 'Bug fixes\nSHA-256: abc',
+    draft: false,
+    prerelease: false,
+    assets: [
+      { name: 'PgLens-1.0.4-win-x64-portable.exe', browser_download_url: 'https://github.com/ammar3040/pglen/releases/download/v1.0.4/PgLens-1.0.4-win-x64-portable.exe' },
+      { name: 'PgLens-1.0.4-windows-x64-setup.exe', browser_download_url: 'https://github.com/ammar3040/pglen/releases/download/v1.0.4/PgLens-1.0.4-windows-x64-setup.exe' },
+      { name: 'PgLens-1.0.4-mac-universal.zip', browser_download_url: 'https://github.com/ammar3040/pglen/releases/download/v1.0.4/PgLens-1.0.4-mac-universal.zip' },
+      { name: 'PgLens-1.0.4-mac-universal.dmg', browser_download_url: 'https://github.com/ammar3040/pglen/releases/download/v1.0.4/PgLens-1.0.4-mac-universal.dmg' },
+      { name: 'PgLens-1.0.4-linux-x64.AppImage', browser_download_url: 'https://github.com/ammar3040/pglen/releases/download/v1.0.4/PgLens-1.0.4-linux-x64.AppImage' },
+      { name: 'PgLens-1.0.4-linux-x64.deb', browser_download_url: 'https://github.com/ammar3040/pglen/releases/download/v1.0.4/PgLens-1.0.4-linux-x64.deb' },
+    ],
+  };
+  const fakeFetch = (async () => new Response(JSON.stringify(payload), { status: 200 })) as unknown as typeof fetch;
+
+  const expected = {
+    windows: 'PgLens-1.0.4-windows-x64-setup.exe',
+    macos: 'PgLens-1.0.4-mac-universal.dmg',
+    linux: 'PgLens-1.0.4-linux-x64.deb',
+  } as const;
+
+  for (const platform of ['windows', 'macos', 'linux'] as const) {
+    const notices: ReleaseNotice[] = [];
+    const notifier = createReleaseNotifier({
+      currentVersion: '1.0.3',
+      platform,
+      repository: 'ammar3040/pglen',
+      fetchImpl: fakeFetch,
+      onNotify: (n) => notices.push(n),
+    });
+    await notifier.check(false);
+    await notifier.check(false); // no duplicate background notification
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]!.fileName, expected[platform]);
+    assert.equal(notices[0]!.version, '1.0.4');
+  }
+});
+
+test('release notifier uses custom update API and rejects unsafe URLs', async () => {
+  const notices: ReleaseNotice[] = [];
+  const goodFetch = (async (url: string) => {
+    assert.equal(url, 'https://pglens.example/api/release?platform=linux');
+    return new Response(
+      JSON.stringify({ available: true, version: '1.2.0', downloadUrl: '/api/download?platform=linux', fileName: 'PgLens-1.2.0-linux-x64.deb' }),
+      { status: 200 },
+    );
+  }) as unknown as typeof fetch;
+
+  const notifier = createReleaseNotifier({
+    currentVersion: '1.0.3',
+    platform: 'linux',
+    repository: 'ammar3040/pglen',
+    updateApiUrl: 'https://pglens.example/api/release',
+    fetchImpl: goodFetch,
+    onNotify: (n) => notices.push(n),
+  });
+  await notifier.check(true);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]!.downloadUrl, 'https://pglens.example/api/download?platform=linux');
+
+  const badNotices: ReleaseNotice[] = [];
+  const badFetch = (async () =>
+    new Response(
+      JSON.stringify({ available: true, version: '2.0.0', downloadUrl: 'javascript:alert(1)' }),
+      { status: 200 },
+    )) as unknown as typeof fetch;
+  const badNotifier = createReleaseNotifier({
+    currentVersion: '1.0.3',
+    platform: 'windows',
+    repository: 'ammar3040/pglen',
+    updateApiUrl: 'https://pglens.example/api/release',
+    fetchImpl: badFetch,
+    onNotify: (n) => badNotices.push(n),
+  });
+  await badNotifier.check(false);
+  assert.equal(badNotices.length, 0);
 });

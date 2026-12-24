@@ -198,6 +198,16 @@ async function getTableMetadata(
   };
 }
 
+const INTERNAL_MIGRATION_TABLES = new Set([
+  'schema_migrations',
+  '_prisma_migrations',
+  '__drizzle_migrations',
+  'flyway_schema_history',
+  'knex_migrations',
+  'knex_migrations_lock',
+  'sequelize_meta',
+]);
+
 export async function listSchemasAndTables(envId: EnvId, windowMinutes: number): Promise<{
   trackerInstalled: boolean;
   tables: TableSummary[];
@@ -208,6 +218,7 @@ export async function listSchemasAndTables(envId: EnvId, windowMinutes: number):
     const tablesRes = await client.query<{
       schema_name: string;
       table_name: string;
+      relkind: string;
       est_rows: string;
       pk_cols: string[] | null;
       tracker_attached: boolean;
@@ -215,6 +226,7 @@ export async function listSchemasAndTables(envId: EnvId, windowMinutes: number):
       SELECT
         n.nspname AS schema_name,
         c.relname AS table_name,
+        c.relkind AS relkind,
         GREATEST(c.reltuples::bigint, 0)::text AS est_rows,
         (
           SELECT array_agg(a.attname::text ORDER BY k.ord)
@@ -233,7 +245,9 @@ export async function listSchemasAndTables(envId: EnvId, windowMinutes: number):
       JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind IN ('r', 'p', 'v', 'm')
         AND NOT c.relispartition
-        AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector')
+        AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'pglens')
+        AND n.nspname NOT LIKE 'pg_temp%'
+        AND n.nspname NOT LIKE 'pg_toast%'
       ORDER BY n.nspname, c.relname
     `);
 
@@ -288,6 +302,9 @@ export async function listSchemasAndTables(envId: EnvId, windowMinutes: number):
       const recentMysqlSync = ev?.mysqlSync ?? 0;
       const recentAppWrites = ev?.appWrites ?? 0;
       const recentDeletes = ev?.deletes ?? 0;
+      const isInternal =
+        r.schema_name === 'audit' ||
+        (r.schema_name === 'public' && INTERNAL_MIGRATION_TABLES.has(r.table_name));
       return {
         schemaName: r.schema_name,
         tableName: r.table_name,
@@ -295,6 +312,8 @@ export async function listSchemasAndTables(envId: EnvId, windowMinutes: number):
         estimatedRows: Number(r.est_rows || 0),
         pkCols: Array.isArray(r.pk_cols) ? r.pk_cols : [],
         trackerAttached: r.tracker_attached,
+        relKind: r.relkind,
+        isInternal,
         recentInserts,
         recentManualUpdates,
         recentMysqlSync,

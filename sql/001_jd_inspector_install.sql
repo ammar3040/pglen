@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS jd_inspector.change_events (
   role_name    text NOT NULL DEFAULT current_user,
   app_name     text NOT NULL DEFAULT coalesce(nullif(current_setting('application_name', true), ''), ''),
   app_user_id  text DEFAULT nullif(current_setting('app.user_id', true), ''),
-  tx_id        bigint NOT NULL DEFAULT pg_current_xact_id()::text::bigint
+  tx_id        bigint NOT NULL DEFAULT txid_current()
 );
 
 -- Upgrade existing installations without deleting their history.
@@ -133,14 +133,18 @@ BEGIN
   END IF;
 
   -- Check if an importer batch is actively running when jd-rebuild connects cleanly
-  IF to_regclass('migration.runs') IS NOT NULL AND v_app_name = 'jd-rebuild' THEN
-    SELECT EXISTS (
-      SELECT 1 FROM migration.runs WHERE status = 'running' AND started_at >= now() - interval '12 hours'
-    ) INTO v_imp_run;
-    IF v_imp_run THEN
-      RETURN 'mysql_sync';
+  BEGIN
+    IF pg_catalog.to_regclass('migration.runs') IS NOT NULL AND v_app_name = 'jd-rebuild' THEN
+      SELECT EXISTS (
+        SELECT 1 FROM migration.runs WHERE status = 'running' AND started_at >= now() - interval '12 hours'
+      ) INTO v_imp_run;
+      IF v_imp_run THEN
+        RETURN 'mysql_sync';
+      END IF;
     END IF;
-  END IF;
+  EXCEPTION WHEN insufficient_privilege OR undefined_table THEN
+    v_imp_run := false;
+  END;
 
   RETURN 'unknown';
 END;
@@ -171,7 +175,9 @@ DECLARE
   v_schema    text := coalesce(TG_ARGV[1], TG_TABLE_SCHEMA);
   v_table     text := coalesce(TG_ARGV[2], TG_TABLE_NAME);
 BEGIN
-  IF TG_TABLE_SCHEMA = 'jd_inspector' THEN
+  IF TG_TABLE_SCHEMA IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'pglens')
+     OR TG_TABLE_SCHEMA LIKE 'pg_temp%'
+     OR TG_TABLE_SCHEMA LIKE 'pg_toast%' THEN
     RETURN NULL;
   END IF;
 
@@ -264,10 +270,17 @@ CREATE OR REPLACE FUNCTION jd_inspector.attach_table(p_schema text, p_table text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = jd_inspector, pg_catalog AS $$
 DECLARE
   v_oid     oid;
+  v_relkind "char";
   v_pk_cols text := '';
 BEGIN
-  SELECT c.oid
-    INTO v_oid
+  IF p_schema IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'pglens')
+     OR p_schema LIKE 'pg_temp%'
+     OR p_schema LIKE 'pg_toast%' THEN
+    RETURN 'skipped_internal';
+  END IF;
+
+  SELECT c.oid, c.relkind
+    INTO v_oid, v_relkind
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
    WHERE n.nspname = p_schema
@@ -287,13 +300,26 @@ BEGIN
    WHERE i.indrelid = v_oid
      AND i.indisprimary;
 
-  EXECUTE format(
-    'DROP TRIGGER IF EXISTS trg_jd_inspector_track ON %I.%I;
-     CREATE TRIGGER trg_jd_inspector_track
-     AFTER INSERT OR UPDATE OR DELETE ON %I.%I
-     FOR EACH ROW EXECUTE FUNCTION jd_inspector.capture_row_change(%L, %L, %L);',
-    p_schema, p_table, p_schema, p_table, v_pk_cols, p_schema, p_table
-  );
+  -- For partitioned parent tables pass parent schema/table explicitly so child
+  -- partition inserts log under the parent table. For regular tables let
+  -- TG_TABLE_SCHEMA / TG_TABLE_NAME resolve dynamically across table renames.
+  IF v_relkind = 'p' THEN
+    EXECUTE format(
+      'DROP TRIGGER IF EXISTS trg_jd_inspector_track ON %I.%I;
+       CREATE TRIGGER trg_jd_inspector_track
+       AFTER INSERT OR UPDATE OR DELETE ON %I.%I
+       FOR EACH ROW EXECUTE FUNCTION jd_inspector.capture_row_change(%L, %L, %L);',
+      p_schema, p_table, p_schema, p_table, v_pk_cols, p_schema, p_table
+    );
+  ELSE
+    EXECUTE format(
+      'DROP TRIGGER IF EXISTS trg_jd_inspector_track ON %I.%I;
+       CREATE TRIGGER trg_jd_inspector_track
+       AFTER INSERT OR UPDATE OR DELETE ON %I.%I
+       FOR EACH ROW EXECUTE FUNCTION jd_inspector.capture_row_change(%L);',
+      p_schema, p_table, p_schema, p_table, v_pk_cols
+    );
+  END IF;
 
   RETURN coalesce(nullif(v_pk_cols, ''), '_no_pk_');
 END;
@@ -324,18 +350,36 @@ BEGIN
       JOIN pg_namespace n ON n.oid = c.relnamespace
      WHERE c.relkind IN ('r', 'p')
        AND NOT c.relispartition
-       AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector')
-       AND NOT (n.nspname = 'public' AND c.relname = 'schema_migrations')
+       AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'pglens')
+       AND n.nspname NOT LIKE 'pg_temp%'
+       AND n.nspname NOT LIKE 'pg_toast%'
+       AND NOT (n.nspname = 'public' AND c.relname IN (
+         'schema_migrations',
+         '_prisma_migrations',
+         '__drizzle_migrations',
+         'flyway_schema_history',
+         'knex_migrations',
+         'knex_migrations_lock',
+         'sequelize_meta'
+       ))
        AND (p_include_logs OR n.nspname NOT IN ('audit'))
        AND (p_schemas IS NULL OR n.nspname = ANY (p_schemas))
      ORDER BY n.nspname, c.relname
   LOOP
-    v_pk := jd_inspector.attach_table(v_rec.sname, v_rec.tname);
-    schema_name := v_rec.sname;
-    table_name  := v_rec.tname;
-    pk_cols     := v_pk;
-    status      := 'attached';
-    RETURN NEXT;
+    BEGIN
+      v_pk := jd_inspector.attach_table(v_rec.sname, v_rec.tname);
+      schema_name := v_rec.sname;
+      table_name  := v_rec.tname;
+      pk_cols     := v_pk;
+      status      := 'attached';
+      RETURN NEXT;
+    EXCEPTION WHEN insufficient_privilege OR object_not_in_prerequisite_state THEN
+      schema_name := v_rec.sname;
+      table_name  := v_rec.tname;
+      pk_cols     := '';
+      status      := 'skipped_permission';
+      RETURN NEXT;
+    END;
   END LOOP;
 END;
 $$;
@@ -402,7 +446,9 @@ BEGIN
      WHERE command_tag IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
        AND object_type = 'table'
   LOOP
-    IF v_obj.schema_name NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'audit') THEN
+    IF v_obj.schema_name NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'pglens', 'audit')
+       AND v_obj.schema_name NOT LIKE 'pg_temp%'
+       AND v_obj.schema_name NOT LIKE 'pg_toast%' THEN
       PERFORM jd_inspector.attach_table(
         v_obj.schema_name,
         (SELECT relname FROM pg_class WHERE oid = v_obj.objid)

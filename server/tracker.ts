@@ -14,21 +14,32 @@ export function readUninstallSql(): string {
   return fs.readFileSync(UNINSTALL_SQL_PATH, 'utf8');
 }
 
+const DOMAIN_FILTER_SQL = `
+  c.relkind IN ('r', 'p')
+  AND NOT c.relispartition
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'pglens', 'audit')
+  AND n.nspname NOT LIKE 'pg_temp%'
+  AND n.nspname NOT LIKE 'pg_toast%'
+  AND NOT (n.nspname = 'public' AND c.relname IN (
+    'schema_migrations',
+    '_prisma_migrations',
+    '__drizzle_migrations',
+    'flyway_schema_history',
+    'knex_migrations',
+    'knex_migrations_lock',
+    'sequelize_meta'
+  ))
+`;
+
 export async function getTrackerStatus(envId: EnvId): Promise<TrackerStatus> {
   return withReadOnly(envId, async (client) => {
     const tblRes = await client.query<{ total_domain: string; attached: string }>(`
       SELECT
         count(*) FILTER (
-          WHERE c.relkind IN ('r', 'p')
-            AND NOT c.relispartition
-            AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'audit')
-            AND NOT (n.nspname = 'public' AND c.relname = 'schema_migrations')
+          WHERE ${DOMAIN_FILTER_SQL}
         )::text AS total_domain,
         count(*) FILTER (
-          WHERE c.relkind IN ('r', 'p')
-            AND NOT c.relispartition
-            AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'jd_inspector', 'audit')
-            AND NOT (n.nspname = 'public' AND c.relname = 'schema_migrations')
+          WHERE ${DOMAIN_FILTER_SQL}
             AND EXISTS (
               SELECT 1 FROM pg_trigger tg
               WHERE tg.tgrelid = c.oid
@@ -111,6 +122,12 @@ export async function attachSingleTable(
   tableName: string,
 ): Promise<{ pkSpec: string; status: TrackerStatus }> {
   const pkSpec = await withMaintenanceWrite(envId, async (client) => {
+    const reg = await client.query<{ ok: boolean }>(
+      `SELECT to_regprocedure('jd_inspector.attach_table(text,text)') IS NOT NULL AS ok`,
+    );
+    if (!reg.rows[0]?.ok) {
+      throw new Error('Tracker is not installed yet. Open Setup Triggers and click "Install tracker" first.');
+    }
     const r = await client.query<{ pk: string }>(
       `SELECT jd_inspector.attach_table($1, $2) AS pk`,
       [schemaName, tableName],
@@ -121,9 +138,13 @@ export async function attachSingleTable(
   return { pkSpec, status };
 }
 
-export async function installTracker(envId: EnvId): Promise<{ attachedCount: number; status: TrackerStatus }> {
+export async function installTracker(envId: EnvId): Promise<{
+  attachedCount: number;
+  skippedCount: number;
+  status: TrackerStatus;
+}> {
   const sql = readInstallSql();
-  const attachedCount = await withMaintenanceWrite(envId, async (client) => {
+  const counts = await withMaintenanceWrite(envId, async (client) => {
     await client.query(sql);
     const r = await client.query<{ cnt: string }>(`
       SELECT count(*)::text AS cnt
@@ -133,10 +154,21 @@ export async function installTracker(envId: EnvId): Promise<{ attachedCount: num
          AND NOT t.tgisinternal
          AND NOT c.relispartition
     `);
-    return Number(r.rows[0]?.cnt ?? 0);
+    const attachedCount = Number(r.rows[0]?.cnt ?? 0);
+    return { attachedCount };
   });
   const status = await getTrackerStatus(envId);
-  return { attachedCount, status };
+  const skippedCount = Math.max(0, status.totalDomainTables - status.attachedTables);
+  return { attachedCount: counts.attachedCount, skippedCount, status };
+}
+
+export async function uninstallTracker(envId: EnvId): Promise<{ status: TrackerStatus }> {
+  const sql = readUninstallSql();
+  await withMaintenanceWrite(envId, async (client) => {
+    await client.query(sql);
+  });
+  const status = await getTrackerStatus(envId);
+  return { status };
 }
 
 export async function updateTrackerSettings(

@@ -44,6 +44,8 @@ export interface TableSummary {
   estimatedRows: number;
   pkCols: string[];
   trackerAttached: boolean;
+  relKind?: string;
+  isInternal?: boolean;
   recentInserts: number;
   recentManualUpdates: number;
   recentMysqlSync: number;

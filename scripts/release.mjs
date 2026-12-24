@@ -37,8 +37,19 @@ try {
   lock = fs.openSync('.release.lock', 'wx');
   if (args.local) {
     if (!['win32', 'linux', 'darwin'].includes(process.platform)) throw new Error('Unsupported build OS.');
-    if (args.ci && process.platform === 'darwin' && (!process.env.CSC_LINK || !process.env.APPLE_ID || !process.env.APPLE_APP_SPECIFIC_PASSWORD || !process.env.APPLE_TEAM_ID)) {
-      throw new Error('Release macOS builds require Developer ID signing and Apple notarization secrets. See RELEASING.md.');
+    const hasMacSigning = Boolean(
+      process.env.CSC_LINK &&
+      process.env.APPLE_ID &&
+      process.env.APPLE_APP_SPECIFIC_PASSWORD &&
+      process.env.APPLE_TEAM_ID,
+    );
+    const hasWinSigning = Boolean(process.env.CSC_LINK);
+    if (process.platform === 'darwin' && !hasMacSigning) {
+      console.log('No Apple signing/notarization secrets set — building unsigned macOS direct-install (.dmg + .zip).');
+      process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
+    }
+    if (process.platform === 'win32' && !hasWinSigning) {
+      console.log('No Windows signing certificate set — skipping signing while keeping icon and metadata embedded.');
     }
     run('bun', ['install']);
     run('bun', ['run', 'typecheck']);
@@ -48,13 +59,27 @@ try {
     const { build, Platform, Arch } = await import('electron-builder');
     const [owner, repo] = repository.split('/');
     const platform = process.platform === 'win32' ? Platform.WINDOWS : process.platform === 'darwin' ? Platform.MAC : Platform.LINUX;
-    const targets = process.platform === 'win32' ? ['nsis'] : process.platform === 'darwin' ? ['dmg', 'zip'] : ['AppImage', 'deb'];
-    await build({ targets: platform.createTarget(targets, process.platform === 'darwin' ? Arch.universal : Arch.x64), publish: 'never', config: {
-      extraMetadata: { version },
-      directories: { output: `release/${version}` },
-      publish: [{ provider: 'github', owner, repo, releaseType: 'release' }],
-      ...(process.platform === 'darwin' && args.ci ? { mac: { forceCodeSigning: true, notarize: true } } : {}),
-    } });
+    const targets =
+      process.platform === 'win32'
+        ? ['nsis', 'portable']
+        : process.platform === 'darwin'
+          ? ['dmg', 'zip']
+          : ['deb', 'AppImage'];
+    await build({
+      targets: platform.createTarget(targets, process.platform === 'darwin' ? Arch.universal : Arch.x64),
+      publish: 'never',
+      config: {
+        extraMetadata: { version },
+        directories: { output: `release/${version}` },
+        publish: [{ provider: 'github', owner, repo, releaseType: 'release' }],
+        ...(process.platform === 'win32' && !hasWinSigning ? { win: { signExecutable: false } } : {}),
+        ...(process.platform === 'darwin'
+          ? hasMacSigning
+            ? { mac: { forceCodeSigning: true, notarize: true } }
+            : { mac: { identity: null, hardenedRuntime: false, notarize: false, gatekeeperAssess: false } }
+          : {}),
+      },
+    });
   } else {
     run('gh', ['auth', 'status']);
     if (run('gh', ['api', `repos/${repository}`, '--jq', '.private'], true) !== 'false') {

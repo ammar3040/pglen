@@ -1,5 +1,6 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.3",
   "repository": "ammar3040/pglen",
-  "ref": "main"
+  "ref": "main",
+  "updateApiUrl": ""
 }

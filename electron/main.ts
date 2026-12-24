@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import electron, { type BrowserWindow as BrowserWindowType } from 'electron';
+import electron, { type BrowserWindow as BrowserWindowType, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { setupUpdates } from './updater.js';
 
-const { app, BrowserWindow, Menu, shell } = electron;
+const { app, BrowserWindow, ipcMain, Menu, shell } = electron;
 
 function resolvePaths() {
   const exeDir = path.dirname(app.getPath('exe'));
@@ -44,6 +44,107 @@ process.env.JD_INSPECTOR_DATA_DIR = resolved.dataDir;
 let mainWindow: BrowserWindowType | null = null;
 let stopServer: (() => Promise<void>) | null = null;
 let updates: ReturnType<typeof setupUpdates>;
+let allowedOrigin = '';
+let ipcRegistered = false;
+
+function isTrustedSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+  if (!allowedOrigin) return false;
+  try {
+    const senderUrl = event.senderFrame?.url ?? '';
+    return new URL(senderUrl).origin === allowedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+function registerWindowIpc() {
+  if (ipcRegistered) return;
+  ipcRegistered = true;
+
+  ipcMain.on('pglens:win-minimize', (event) => {
+    if (!isTrustedSender(event)) return;
+    mainWindow?.minimize();
+  });
+
+  ipcMain.handle('pglens:win-toggle-maximize', (event) => {
+    if (!isTrustedSender(event) || !mainWindow) return false;
+    if (mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    } else if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+    return mainWindow.isMaximized() || mainWindow.isFullScreen();
+  });
+
+  ipcMain.on('pglens:win-close', (event) => {
+    if (!isTrustedSender(event)) return;
+    mainWindow?.close();
+  });
+
+  ipcMain.handle('pglens:win-is-maximized', (event) => {
+    if (!isTrustedSender(event) || !mainWindow) return false;
+    return mainWindow.isMaximized() || mainWindow.isFullScreen();
+  });
+
+  ipcMain.handle('pglens:win-get-bounds', (event) => {
+    if (!isTrustedSender(event) || !mainWindow) return null;
+    return mainWindow.getBounds();
+  });
+
+  ipcMain.on(
+    'pglens:win-set-bounds',
+    (event, bounds: { x?: unknown; y?: unknown; width?: unknown; height?: unknown }) => {
+      if (!isTrustedSender(event) || !mainWindow || mainWindow.isMaximized() || mainWindow.isFullScreen()) {
+        return;
+      }
+      if (!bounds || typeof bounds !== 'object') return;
+      const { x, y, width, height } = bounds;
+      if (
+        typeof x !== 'number' ||
+        typeof y !== 'number' ||
+        typeof width !== 'number' ||
+        typeof height !== 'number' ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        !Number.isFinite(width) ||
+        !Number.isFinite(height)
+      ) {
+        return;
+      }
+      const nextWidth = Math.max(980, Math.round(width));
+      const nextHeight = Math.max(660, Math.round(height));
+      mainWindow.setBounds({
+        x: Math.round(x),
+        y: Math.round(y),
+        width: nextWidth,
+        height: nextHeight,
+      });
+    },
+  );
+
+  ipcMain.handle('pglens:app-version', (event) => {
+    if (!isTrustedSender(event)) return '';
+    return app.getVersion();
+  });
+
+  ipcMain.on('pglens:app-check-updates', (event) => {
+    if (!isTrustedSender(event)) return;
+    void updates?.check(true);
+  });
+
+  ipcMain.handle('pglens:app-pending-update', (event) => {
+    if (!isTrustedSender(event)) return null;
+    return updates?.getLatestNotice() ?? null;
+  });
+
+  ipcMain.on('pglens:app-open-update', (event, url: unknown) => {
+    if (!isTrustedSender(event) || typeof url !== 'string') return;
+    updates?.openDownload(url);
+  });
+}
 
 async function boot() {
   // Dynamic import so env vars above take effect before connections.ts resolves paths
@@ -61,35 +162,75 @@ async function boot() {
     await new Promise<void>((resolve) => started.server.close(() => resolve()));
   };
 
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
-    { label: 'App', submenu: [
-      { label: `PgLens ${app.getVersion()}`, enabled: false },
-      { label: 'Check for updates…', click: () => { void updates.check(true); } },
-      { role: 'quit' },
-    ] },
-    { role: 'editMenu' },
-  ]));
+  // Remove the in-window App / Edit menu bar on Windows & Linux; keep macOS's native top-bar menu shortcuts.
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        { role: 'appMenu' as const },
+        {
+          label: 'App',
+          submenu: [
+            { label: `PgLens ${app.getVersion()}`, enabled: false },
+            {
+              label: 'Check for updates…',
+              click: () => {
+                void updates.check(true);
+              },
+            },
+            { role: 'quit' },
+          ],
+        },
+        { role: 'editMenu' },
+      ]),
+    );
+  } else {
+    Menu.setApplicationMenu(null);
+  }
 
   const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
   const iconPath = path.join(resolved.rootDir, 'electron', iconFile);
+  const preloadPath = path.join(app.getAppPath(), 'electron', 'preload.cjs');
+
   mainWindow = new BrowserWindow({
     width: 1460,
     height: 920,
-    minWidth: 1080,
-    minHeight: 700,
-    backgroundColor: '#0C1112',
+    minWidth: 980,
+    minHeight: 660,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    roundedCorners: false,
+    thickFrame: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#00000000',
     title: 'PgLens',
     ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
+      preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
 
+  mainWindow.removeMenu();
+  mainWindow.setMenuBarVisibility(false);
+
+  const sendMaxState = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send(
+      'pglens:win-maximize-changed',
+      mainWindow.isMaximized() || mainWindow.isFullScreen(),
+    );
+  };
+  mainWindow.on('maximize', sendMaxState);
+  mainWindow.on('unmaximize', sendMaxState);
+  mainWindow.on('enter-full-screen', sendMaxState);
+  mainWindow.on('leave-full-screen', sendMaxState);
+
   const targetUrl = devUiUrl || started.url;
-  const allowedOrigin = new URL(targetUrl).origin;
+  allowedOrigin = new URL(targetUrl).origin;
+  registerWindowIpc();
 
   mainWindow.webContents.setWindowOpenHandler(({ url }: { url: string }) => {
     try {
@@ -125,6 +266,9 @@ async function boot() {
 }
 
 const gotLock = app.requestSingleInstanceLock();
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.pglens.desktop');
+}
 if (!gotLock) {
   app.quit();
 } else {
@@ -135,22 +279,31 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
-    updates = setupUpdates(async () => {
-      if (stopServer) await stopServer();
-      stopServer = null;
-      shuttingDown = true;
-    });
+    updates = setupUpdates(
+      async () => {
+        if (stopServer) await stopServer();
+        stopServer = null;
+        shuttingDown = true;
+      },
+      (notice) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('pglens:update-available', notice);
+        }
+      },
+    );
     void boot().catch((err) => {
       console.error('Failed to launch PgLens:', err);
       app.quit();
     });
   });
   app.on('activate', () => {
-    if (!mainWindow) void (async () => {
-      if (stopServer) await stopServer();
-      stopServer = null;
-      await boot();
-    })().catch((error) => console.error('Could not reopen PgLens:', error));
+    if (!mainWindow) {
+      void (async () => {
+        if (stopServer) await stopServer();
+        stopServer = null;
+        await boot();
+      })().catch((error) => console.error('Could not reopen PgLens:', error));
+    }
   });
 }
 

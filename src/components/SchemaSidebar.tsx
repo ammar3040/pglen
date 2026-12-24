@@ -45,6 +45,7 @@ export function SchemaSidebar({
 }: Props) {
   const [filter, setFilter] = useState('');
   const [onlyChanged, setOnlyChanged] = useState(false);
+  const [showInternal, setShowInternal] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
@@ -79,10 +80,20 @@ export function SchemaSidebar({
 
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
 
+  const internalCount = useMemo(
+    () => tables.filter((t) => t.isInternal).length,
+    [tables],
+  );
+
+  const visibleTables = useMemo(
+    () => (showInternal ? tables : tables.filter((t) => !t.isInternal)),
+    [tables, showInternal],
+  );
+
   const grouped = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const map = new Map<string, TableSummary[]>();
-    for (const t of tables) {
+    for (const t of visibleTables) {
       if (onlyChanged && t.totalRecentEvents === 0 && t.recentMysqlSync === 0) continue;
       if (q && !t.fullName.toLowerCase().includes(q)) continue;
       const list = map.get(t.schemaName) ?? [];
@@ -95,7 +106,7 @@ export function SchemaSidebar({
       if (aChanges !== bChanges) return bChanges - aChanges;
       return a[0].localeCompare(b[0]);
     });
-  }, [tables, filter, onlyChanged]);
+  }, [visibleTables, filter, onlyChanged]);
 
   const filteredPins = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -103,15 +114,19 @@ export function SchemaSidebar({
   }, [pinnedKeys, filter]);
 
   const changedTableCount = useMemo(
-    () => tables.filter((t) => t.totalRecentEvents > 0 || t.recentMysqlSync > 0).length,
-    [tables],
+    () => visibleTables.filter((t) => t.totalRecentEvents > 0 || t.recentMysqlSync > 0).length,
+    [visibleTables],
   );
 
-  const trackedCount = useMemo(
-    () => tables.filter((t) => t.trackerAttached).length,
+  const trackableTables = useMemo(
+    () => tables.filter((t) => !t.isInternal && t.relKind !== 'v' && t.relKind !== 'm'),
     [tables],
   );
-  const trackPct = tables.length > 0 ? Math.min(100, (trackedCount / tables.length) * 100) : 0;
+  const trackedCount = useMemo(
+    () => trackableTables.filter((t) => t.trackerAttached).length,
+    [trackableTables],
+  );
+  const trackPct = trackableTables.length > 0 ? Math.min(100, (trackedCount / trackableTables.length) * 100) : 0;
 
   const handleDropOnPin = (targetKey: string) => {
     if (!draggedKey || draggedKey === targetKey) {
@@ -146,7 +161,12 @@ export function SchemaSidebar({
   };
 
   return (
-    <nav className={`sidebar ${open ? 'open' : ''}`} aria-label="Database tables">
+    <nav
+      className={`sidebar ${open ? 'open' : ''}`}
+      aria-label="Database tables"
+      aria-hidden={!open}
+      data-tour="sidebar"
+    >
       <div className="side-search">
         <Search size={15} className="s-ic" />
         <label className="sr" htmlFor="tableFilterInput">
@@ -179,9 +199,22 @@ export function SchemaSidebar({
           <span>Only changed</span>
         </label>
         <span className="mono">
-          {changedTableCount}/{tables.length}
+          {changedTableCount}/{visibleTables.length}
         </span>
       </div>
+      {internalCount > 0 && (
+        <div className="side-filter-row" style={{ paddingTop: 2 }}>
+          <label>
+            <input
+              type="checkbox"
+              checked={showInternal}
+              onChange={(e) => setShowInternal(e.target.checked)}
+            />
+            <span>Show system / migration tables</span>
+          </label>
+          <span className="mono">{internalCount}</span>
+        </div>
+      )}
 
       <div className="side-scroll">
         {/* Pinned */}
@@ -330,11 +363,15 @@ export function SchemaSidebar({
                         >
                           <Table2 size={14} className="t-ic" />
                           <span className="name">{t.tableName}</span>
-                          {!t.trackerAttached && (
+                          {t.relKind === 'v' || t.relKind === 'm' ? (
+                            <span className="tag" title={t.relKind === 'm' ? 'Materialized view (read-only)' : 'View (read-only)'}>
+                              view
+                            </span>
+                          ) : !t.trackerAttached && !t.isInternal ? (
                             <span className="tag warn" title="No change trigger attached yet">
                               no trig
                             </span>
-                          )}
+                          ) : null}
                           {total > 0 ? (
                             <span
                               className={badgeTone(t)}
@@ -387,12 +424,12 @@ export function SchemaSidebar({
         <div
           className="meter"
           role="img"
-          aria-label={`${trackedCount} of ${tables.length} tables tracked`}
+          aria-label={`${trackedCount} of ${trackableTables.length} tables tracked`}
         >
           <i style={{ width: `${trackPct}%` }} />
         </div>
         <span>
-          {trackedCount} of {tables.length} tables tracked in {envLabel}. History stays in your own database.
+          {trackedCount} of {trackableTables.length} tables tracked in {envLabel}. History stays in your own database.
         </span>
       </div>
     </nav>

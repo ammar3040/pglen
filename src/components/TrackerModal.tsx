@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, Play, X } from 'lucide-react';
+import { Copy, Play, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { EnvId, TrackerStatus } from '../../server/types';
 
@@ -13,6 +13,7 @@ interface Props {
 export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
   const [status, setStatus] = useState<TrackerStatus | null>(null);
   const [installSql, setInstallSql] = useState('');
+  const [uninstallSql, setUninstallSql] = useState('');
   const [mysqlRoles, setMysqlRoles] = useState('');
   const [mysqlRegex, setMysqlRegex] = useState('');
   const [appRoles, setAppRoles] = useState('');
@@ -20,6 +21,7 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
   const [manualRegex, setManualRegex] = useState('');
   const [loading, setLoading] = useState(true);
   const [installing, setInstalling] = useState(false);
+  const [uninstalling, setUninstalling] = useState(false);
   const [savingRules, setSavingRules] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -33,6 +35,7 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
         if (!alive) return;
         setStatus(res.status);
         setInstallSql(res.installSql);
+        setUninstallSql(res.uninstallSql);
         if (res.status.settings) {
           setMysqlRoles(res.status.settings.mysqlSyncRoles.join(', '));
           setMysqlRegex(res.status.settings.mysqlSyncAppRegex);
@@ -73,12 +76,40 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
     try {
       const res = await api.installTracker(envId);
       setStatus(res.status);
-      setNotice({ ok: true, text: `Installed cleanly. Attached triggers to ${res.attachedCount} tables.` });
+      setNotice({
+        ok: true,
+        text:
+          res.skippedCount > 0
+            ? `Attached triggers to ${res.attachedCount} tables (${res.skippedCount} skipped due to table permissions).`
+            : `Installed cleanly. Attached triggers to ${res.attachedCount} tables — 0 tables added to public/app schemas.`,
+      });
       onInstalled();
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const handleUninstall = async () => {
+    if (
+      !window.confirm(
+        `Remove all PgLens triggers and drop the isolated jd_inspector schema (and recorded history) from ${envLabel}? Your app tables will not be modified.`,
+      )
+    ) {
+      return;
+    }
+    setUninstalling(true);
+    setNotice(null);
+    try {
+      const res = await api.uninstallTracker(envId);
+      setStatus(res.status);
+      setNotice({ ok: true, text: 'Removed all PgLens triggers and dropped jd_inspector cleanly.' });
+      onInstalled();
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setUninstalling(false);
     }
   };
 
@@ -133,7 +164,8 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
             </span>
             <h2 id="trackerHeading">Track row &amp; cell diffs</h2>
             <p>
-              History stays inside your own database&apos;s <code>jd_inspector</code> schema. Nothing leaves your computer.
+              <strong>0 tables</strong> are added to your <code>public</code> or app schemas.
+              History is kept solely inside an isolated <code>jd_inspector</code> schema on your own database (hidden from PgLens&apos;s sidebar and removable anytime).
             </p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close tracker dialog">
@@ -164,12 +196,12 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
                   </div>
                 )}
 
-                <div style={{ marginTop: 12 }}>
+                <div style={{ marginTop: 12, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   <button
                     type="button"
                     className="btn primary"
                     onClick={handleInstall}
-                    disabled={installing}
+                    disabled={installing || uninstalling}
                   >
                     <Play size={13} />
                     <span>
@@ -180,6 +212,18 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
                           : 'Install tracker'}
                     </span>
                   </button>
+                  {status?.installed && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={handleUninstall}
+                      disabled={installing || uninstalling}
+                      title="Drop all PgLens triggers and the jd_inspector schema"
+                    >
+                      <Trash2 size={13} />
+                      <span>{uninstalling ? 'Removing…' : 'Uninstall tracker'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -258,21 +302,36 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
                   <span>
                     SQL Installer (<code>sql/001_jd_inspector_install.sql</code>)
                   </span>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    style={{ marginLeft: 'auto' }}
-                    onClick={() => {
-                      void navigator.clipboard
-                        .writeText(installSql)
-                        .then(() => setNotice({ ok: true, text: 'Copied install SQL to clipboard.' }))
-                        .catch(() =>
-                          setNotice({ ok: false, text: 'Could not access clipboard. Select and copy the SQL below.' }),
-                        );
-                    }}
-                  >
-                    <Copy size={12} /> Copy SQL
-                  </button>
+                  <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => {
+                        void navigator.clipboard
+                          .writeText(installSql)
+                          .then(() => setNotice({ ok: true, text: 'Copied install SQL to clipboard.' }))
+                          .catch(() =>
+                            setNotice({ ok: false, text: 'Could not access clipboard. Select and copy the SQL below.' }),
+                          );
+                      }}
+                    >
+                      <Copy size={12} /> Copy Install
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => {
+                        void navigator.clipboard
+                          .writeText(uninstallSql)
+                          .then(() => setNotice({ ok: true, text: 'Copied uninstall SQL to clipboard.' }))
+                          .catch(() =>
+                            setNotice({ ok: false, text: 'Could not access clipboard.' }),
+                          );
+                      }}
+                    >
+                      <Copy size={12} /> Uninstall SQL
+                    </button>
+                  </div>
                 </div>
                 <pre className="code-block">{installSql}</pre>
               </div>

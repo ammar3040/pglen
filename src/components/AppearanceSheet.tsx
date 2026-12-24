@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { RefreshCw, Trash2, X } from 'lucide-react';
 import {
   ACCENT_PRESETS,
   type AppearancePrefs,
@@ -30,6 +30,23 @@ export function AppearanceSheet({
   onClearCache,
   onClose,
 }: Props) {
+  const bridge = typeof window !== 'undefined' ? window.pglensWindow : undefined;
+  const [appVersion, setAppVersion] = useState<string>('');
+
+  useEffect(() => {
+    if (!bridge) return;
+    let alive = true;
+    void bridge
+      .getVersion()
+      .then((v) => {
+        if (alive && v) setAppVersion(v);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [bridge]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -208,6 +225,23 @@ export function AppearanceSheet({
               <span>Clear PC cache</span>
             </button>
           </div>
+
+          {bridge?.isDesktop && (
+            <div className="set">
+              <span className="lbl">App &amp; updates</span>
+              <p className="muted mono" style={{ fontSize: 11.5, marginBottom: 10 }}>
+                PgLens {appVersion ? `v${appVersion}` : 'Desktop'}
+              </p>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => bridge.checkForUpdates()}
+              >
+                <RefreshCw size={13} />
+                <span>Check for updates</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

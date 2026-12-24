@@ -1,6 +1,6 @@
 {
   "name": "jd-db-inspector",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "main": "dist-electron/electron/main.js",
@@ -39,6 +39,11 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "PgLens",
+      "uninstallDisplayName": "PgLens",
+      "runAfterFinish": true,
       "artifactName": "PgLens-${version}-windows-${arch}-setup.${ext}"
     },
     "mac": {
@@ -51,14 +56,24 @@
       "target": ["AppImage", "deb"],
       "category": "Development",
       "maintainer": "PgLens",
-      "icon": "electron/icon.png"
+      "icon": "electron/icon.png",
+      "desktop": {
+        "entry": {
+          "Name": "PgLens",
+          "Comment": "PostgreSQL Change & Diff Inspector",
+          "Keywords": "postgres;postgresql;database;diff;inspector;sql;",
+          "StartupWMClass": "PgLens"
+        }
+      }
     },
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "electron/preload.cjs",
       "sql/**/*",
       "electron/icon.ico",
       "electron/icon.png",
+      "release.json",
       "package.json"
     ],
     "extraResources": [

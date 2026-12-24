@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ShieldCheck, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, ShieldCheck, X } from 'lucide-react';
+import { AboutModal } from './components/AboutModal';
 import { AppearanceSheet } from './components/AppearanceSheet';
 import { ConnectionModal } from './components/ConnectionModal';
 import { ConnectOnboarding } from './components/ConnectOnboarding';
 import { DataDiffGrid } from './components/DataDiffGrid';
+import { DemoTour } from './components/DemoTour';
 import { RowDiffDrawer } from './components/RowDiffDrawer';
 import { SchemaSidebar } from './components/SchemaSidebar';
 import { TimelineFeed } from './components/TimelineFeed';
 import { TopEnvBar } from './components/TopEnvBar';
 import { TrackerModal } from './components/TrackerModal';
-import { SAMPLE_DB_NAME, SAMPLE_TABLES, SAMPLE_TIMELINE, buildSampleTableRows } from './sample-preview';
+import {
+  SAMPLE_DB_NAME,
+  SAMPLE_PRIMARY_MODIFIED_ROW_PK,
+  SAMPLE_TABLES,
+  SAMPLE_TIMELINE,
+  SAMPLE_USER_ROWS,
+  buildSampleTableRows,
+} from './sample-preview';
 import { api } from './api/client';
 import {
   type AppearancePrefs,
@@ -89,6 +98,8 @@ export default function App() {
   const [connectionsLoaded, setConnectionsLoaded] = useState<boolean>(false);
   const [activeEnv, setActiveEnv] = useState<EnvId>('local');
   const [sampleMode, setSampleMode] = useState<boolean>(false);
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
+  const [tourStep, setTourStep] = useState<number>(0);
   const [windowMinutes, setWindowMinutes] = useState<number>(60);
   const [autoRefreshSec, setAutoRefreshSec] = useState<number>(5);
   const [trackerInstalled, setTrackerInstalled] = useState<boolean>(false);
@@ -119,11 +130,105 @@ export default function App() {
   const [selectedColumn, setSelectedColumn] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState<boolean>(() => window.innerWidth >= 1320);
   const [panelTab, setPanelTab] = useState<'timeline' | 'row'>('timeline');
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => window.innerWidth > 900);
 
   const [showAppearance, setShowAppearance] = useState<boolean>(false);
+  const [showAbout, setShowAbout] = useState<boolean>(false);
   const [showConnections, setShowConnections] = useState<boolean>(false);
   const [showTracker, setShowTracker] = useState<boolean>(false);
+  const [updateNotice, setUpdateNotice] = useState<{
+    version: string;
+    platform: 'windows' | 'macos' | 'linux';
+    downloadUrl: string;
+    fileName: string | null;
+    releaseNotes: string | null;
+  } | null>(null);
+  const bridge = typeof window !== 'undefined' ? window.pglensWindow : undefined;
+  const isDesktop = Boolean(bridge?.isDesktop);
+  const [isMaximized, setIsMaximized] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!bridge) return;
+    let alive = true;
+    void bridge
+      .isMaximized()
+      .then((maxed) => {
+        if (alive) setIsMaximized(Boolean(maxed));
+      })
+      .catch(() => undefined);
+    void bridge
+      .getPendingUpdate()
+      .then((notice) => {
+        if (alive && notice) setUpdateNotice(notice);
+      })
+      .catch(() => undefined);
+    const unsubMax = bridge.onMaximizeChange((maxed) => {
+      if (alive) setIsMaximized(maxed);
+    });
+    const unsubUpd = bridge.onUpdateAvailable((notice) => {
+      if (alive) setUpdateNotice(notice);
+    });
+    return () => {
+      alive = false;
+      unsubMax();
+      unsubUpd();
+    };
+  }, [bridge]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('is-desktop', isDesktop);
+    root.classList.toggle('is-maximized', isMaximized);
+    return () => {
+      root.classList.remove('is-desktop', 'is-maximized');
+    };
+  }, [isDesktop, isMaximized]);
+
+  const startWindowResize = useCallback(
+    (edge: 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw') =>
+      async (e: React.PointerEvent<HTMLDivElement>) => {
+        if (!bridge || isMaximized) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const startBounds = await bridge.getBounds();
+        if (!startBounds) return;
+        const startX = e.screenX;
+        const startY = e.screenY;
+        const minW = 980;
+        const minH = 660;
+
+        const onMove = (ev: PointerEvent) => {
+          const dx = ev.screenX - startX;
+          const dy = ev.screenY - startY;
+          let { x, y, width, height } = startBounds;
+          if (edge.includes('e')) {
+            width = Math.max(minW, startBounds.width + dx);
+          }
+          if (edge.includes('s')) {
+            height = Math.max(minH, startBounds.height + dy);
+          }
+          if (edge.includes('w')) {
+            const nextW = Math.max(minW, startBounds.width - dx);
+            x = startBounds.x + (startBounds.width - nextW);
+            width = nextW;
+          }
+          if (edge.includes('n')) {
+            const nextH = Math.max(minH, startBounds.height - dy);
+            y = startBounds.y + (startBounds.height - nextH);
+            height = nextH;
+          }
+          bridge.setBounds({ x, y, width, height });
+        };
+
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      },
+    [bridge, isMaximized],
+  );
 
   const rowCacheRef = useRef<Map<string, TableRowsResponse>>(new Map());
   const rowRequestRef = useRef(0);
@@ -188,6 +293,10 @@ export default function App() {
 
   const handleAttachCurrentTable = useCallback(async () => {
     if (!selectedSchema || !selectedTable) return;
+    if (!trackerInstalled) {
+      setShowTracker(true);
+      return;
+    }
     setAttachingTrigger(true);
     setError(null);
     try {
@@ -199,7 +308,7 @@ export default function App() {
     } finally {
       setAttachingTrigger(false);
     }
-  }, [activeEnv, selectedSchema, selectedTable, clearPcCache]);
+  }, [activeEnv, selectedSchema, selectedTable, clearPcCache, trackerInstalled]);
 
   const activePinnedKeys = useMemo(
     () => (pinState.shared ? pinState.sharedList : (pinState.byEnv[activeEnv] ?? [])),
@@ -288,8 +397,45 @@ export default function App() {
   useEffect(() => {
     if (isActiveConfigured && sampleMode) {
       setSampleMode(false);
+      setTourOpen(false);
     }
   }, [isActiveConfigured, sampleMode]);
+
+  const applyTourStep = useCallback(
+    (nextStep: number) => {
+      setTourStep(nextStep);
+      if (nextStep === 1) {
+        setSidebarOpen(true);
+      }
+      if (nextStep === 2 || nextStep === 3) {
+        setSelectedSchema('public');
+        setSelectedTable('users');
+        setActiveTab('all');
+      }
+      if (nextStep === 4) {
+        setSelectedSchema('public');
+        setSelectedTable('users');
+        setActiveTab('all');
+        const modified = SAMPLE_USER_ROWS.find((r) => r.pkText === SAMPLE_PRIMARY_MODIFIED_ROW_PK) ?? null;
+        setSelectedRow(modified);
+        setSelectedColumn('role');
+        setPanelTab('row');
+        setPanelOpen(true);
+      }
+      if (nextStep === 5) {
+        setPanelTab('timeline');
+        setPanelOpen(true);
+      }
+      if (nextStep === 6) {
+        setSelectedSchema('public');
+        setSelectedTable('invoices');
+        setActiveTab('all');
+        setSelectedRow(null);
+        setSelectedColumn(null);
+      }
+    },
+    [],
+  );
 
   const loadTables = useCallback(async () => {
     if (!connectionsLoaded || !isActiveConfigured) {
@@ -481,7 +627,12 @@ export default function App() {
   const showOnboarding = connectionsLoaded && !isActiveConfigured && !sampleActive;
 
   return (
-    <div className="app" data-env={envTier} data-wrap={prefs.wrapCells ? 'on' : 'off'}>
+    <>
+    <div
+      className={`app${isDesktop ? ' is-desktop' : ''}${isMaximized ? ' is-maximized' : ''}`}
+      data-env={envTier}
+      data-wrap={prefs.wrapCells ? 'on' : 'off'}
+    >
       <TopEnvBar
         connections={connections}
         activeEnv={activeEnv}
@@ -490,6 +641,7 @@ export default function App() {
           if (env === activeEnv) return;
           setActiveEnv(env);
           setSampleMode(false);
+          setTourOpen(false);
           setTablesReadyEnv(null);
           setTables([]);
           setTableData(null);
@@ -514,6 +666,7 @@ export default function App() {
         panelOpen={panelOpen}
         onTogglePanel={() => setPanelOpen((v) => !v)}
         onOpenAppearance={() => setShowAppearance(true)}
+        onOpenAbout={() => setShowAbout(true)}
         onOpenConnections={() => setShowConnections(true)}
         onOpenTracker={() => setShowTracker(true)}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -535,7 +688,7 @@ export default function App() {
           setDbSearch('');
           setSelectedRow(null);
           setSelectedColumn(null);
-          setSidebarOpen(false);
+          if (window.innerWidth <= 900) setSidebarOpen(false);
           if (activeTab === 'timeline') setActiveTab('all');
         }}
         pinnedKeys={activePinnedKeys}
@@ -560,6 +713,9 @@ export default function App() {
             setSelectedTable('users');
             setActiveTab('all');
             setSelectedRow(null);
+            setSelectedColumn(null);
+            setTourStep(0);
+            setTourOpen(true);
           }}
         />
       ) : (
@@ -573,7 +729,22 @@ export default function App() {
               ? `Sample preview only — ${activeConn?.label ?? activeEnv} is not connected. Once connected, only real PostgreSQL data is displayed.`
               : null
           }
-          onExitSample={sampleActive ? () => setSampleMode(false) : undefined}
+          onStartTour={
+            sampleActive
+              ? () => {
+                  setTourOpen(true);
+                  applyTourStep(0);
+                }
+              : undefined
+          }
+          onExitSample={
+            sampleActive
+              ? () => {
+                  setTourOpen(false);
+                  setSampleMode(false);
+                }
+              : undefined
+          }
           onConfigureConnection={() => setShowConnections(true)}
           activeTab={activeTab === 'timeline' ? 'all' : activeTab}
           onChangeTab={(t) => {
@@ -582,6 +753,7 @@ export default function App() {
           }}
           onRefresh={() => {
             if (sampleActive) {
+              setTourOpen(false);
               setSampleMode(false);
               return;
             }
@@ -589,7 +761,7 @@ export default function App() {
           }}
           isPinned={isCurrentPinned}
           onTogglePin={() => togglePin(currentFullName)}
-          onAttachTrigger={sampleActive ? undefined : handleAttachCurrentTable}
+          onAttachTrigger={sampleActive ? () => setShowConnections(true) : handleAttachCurrentTable}
           attachingTrigger={attachingTrigger}
           wrapCells={prefs.wrapCells}
           onToggleWrap={() => updatePrefs({ wrapCells: !prefs.wrapCells })}
@@ -647,9 +819,10 @@ export default function App() {
       )}
 
       <aside
-        className="panel"
-        hidden={!panelOpen}
+        className={`panel${panelOpen ? ' open' : ''}`}
+        aria-hidden={!panelOpen}
         aria-label="Recent changes and row details"
+        data-tour="panel"
       >
         <div className="panel-head">
           <div className="tabs" role="group" aria-label="Panel view">
@@ -784,11 +957,62 @@ export default function App() {
         />
       )}
 
+      {showAbout && <AboutModal onClose={() => setShowAbout(false)} />}
+
+      {updateNotice && (
+        <div className="update-toast" role="status" aria-live="polite">
+          <div className="ut-body">
+            <strong>PgLens v{updateNotice.version} is available</strong>
+            <span>
+              {updateNotice.fileName
+                ? `Direct download ready for ${updateNotice.platform}: ${updateNotice.fileName}`
+                : `Download the latest ${updateNotice.platform} release in your browser.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={() => bridge?.openUpdateDownload(updateNotice.downloadUrl)}
+          >
+            <Download size={13} />
+            <span>Download</span>
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 26, height: 26 }}
+            aria-label="Dismiss update notification"
+            onClick={() => setUpdateNotice(null)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {sampleActive && tourOpen && (
+        <DemoTour
+          stepIndex={tourStep}
+          onChangeStep={applyTourStep}
+          onSelectTab={(tab) => {
+            setSelectedSchema('public');
+            setSelectedTable('users');
+            setActiveTab(tab);
+            setPage(1);
+          }}
+          onClose={() => setTourOpen(false)}
+          onConnect={() => {
+            setTourOpen(false);
+            setShowConnections(true);
+          }}
+        />
+      )}
+
       {showConnections && (
         <ConnectionModal
           connections={connections}
           initialEnvId={activeEnv}
           onSaved={() => {
+            setTourOpen(false);
             setSampleMode(false);
             clearPcCache();
             void loadConnections();
@@ -810,5 +1034,19 @@ export default function App() {
         />
       )}
     </div>
+
+    {isDesktop && !isMaximized && (
+      <>
+        <div className="win-resize win-resize-n" onPointerDown={startWindowResize('n')} aria-hidden="true" />
+        <div className="win-resize win-resize-s" onPointerDown={startWindowResize('s')} aria-hidden="true" />
+        <div className="win-resize win-resize-e" onPointerDown={startWindowResize('e')} aria-hidden="true" />
+        <div className="win-resize win-resize-w" onPointerDown={startWindowResize('w')} aria-hidden="true" />
+        <div className="win-resize win-resize-ne" onPointerDown={startWindowResize('ne')} aria-hidden="true" />
+        <div className="win-resize win-resize-nw" onPointerDown={startWindowResize('nw')} aria-hidden="true" />
+        <div className="win-resize win-resize-se" onPointerDown={startWindowResize('se')} aria-hidden="true" />
+        <div className="win-resize win-resize-sw" onPointerDown={startWindowResize('sw')} aria-hidden="true" />
+      </>
+    )}
+    </>
   );
 }

@@ -137,7 +137,13 @@ export const api = {
     }),
 
   installTracker: (envId: EnvId) =>
-    apiFetch<{ attachedCount: number; status: TrackerStatus }>('/api/tracker/install', {
+    apiFetch<{ attachedCount: number; skippedCount: number; status: TrackerStatus }>('/api/tracker/install', {
+      method: 'POST',
+      body: JSON.stringify({ envId, confirm: true }),
+    }),
+
+  uninstallTracker: (envId: EnvId) =>
+    apiFetch<{ status: TrackerStatus }>('/api/tracker/uninstall', {
       method: 'POST',
       body: JSON.stringify({ envId, confirm: true }),
     }),
