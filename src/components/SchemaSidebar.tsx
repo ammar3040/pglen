@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Globe, Layers, Pin, Search, Star, X } from 'lucide-react';
+import { ChevronDown, Pin, Search, Table2, Zap } from 'lucide-react';
 import type { EnvId, TableSummary } from '../../server/types';
 
 interface Props {
   activeEnv: EnvId;
+  envLabel: string;
   tables: TableSummary[];
   selectedSchema: string;
   selectedTable: string;
@@ -13,14 +14,15 @@ interface Props {
   onTogglePinScope: () => void;
   onTogglePin: (fullName: string) => void;
   onReorderPins: (nextKeys: string[]) => void;
+  open: boolean;
 }
 
-function dominantColor(t: TableSummary): string {
-  if (t.recentDeletes > 0) return 'var(--diff-deleted-bar)';
-  if (t.recentManualUpdates > 0) return 'var(--diff-manual-bar)';
-  if (t.recentMysqlSync > 0) return 'var(--diff-sync-bar)';
-  if (t.recentInserts > 0) return 'var(--diff-added-bar)';
-  return 'var(--diff-api-bar)';
+function badgeTone(t: TableSummary): string {
+  if (t.recentDeletes > 0) return 'badge deleted';
+  if (t.recentManualUpdates > 0) return 'badge manual';
+  if (t.recentMysqlSync > 0) return 'badge sync';
+  if (t.recentInserts > 0) return 'badge added';
+  return 'badge';
 }
 
 function changeTotal(t: TableSummary): number {
@@ -29,6 +31,7 @@ function changeTotal(t: TableSummary): number {
 
 export function SchemaSidebar({
   activeEnv,
+  envLabel,
   tables,
   selectedSchema,
   selectedTable,
@@ -38,11 +41,11 @@ export function SchemaSidebar({
   onTogglePinScope,
   onTogglePin,
   onReorderPins,
+  open,
 }: Props) {
   const [filter, setFilter] = useState('');
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -62,6 +65,7 @@ export function SchemaSidebar({
       }
       e.preventDefault();
       filterRef.current?.focus();
+      filterRef.current?.select();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -93,10 +97,21 @@ export function SchemaSidebar({
     });
   }, [tables, filter, onlyChanged]);
 
+  const filteredPins = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return pinnedKeys.filter((k) => !q || k.toLowerCase().includes(q));
+  }, [pinnedKeys, filter]);
+
   const changedTableCount = useMemo(
     () => tables.filter((t) => t.totalRecentEvents > 0 || t.recentMysqlSync > 0).length,
     [tables],
   );
+
+  const trackedCount = useMemo(
+    () => tables.filter((t) => t.trackerAttached).length,
+    [tables],
+  );
+  const trackPct = tables.length > 0 ? Math.min(100, (trackedCount / tables.length) * 100) : 0;
 
   const handleDropOnPin = (targetKey: string) => {
     if (!draggedKey || draggedKey === targetKey) {
@@ -119,277 +134,267 @@ export function SchemaSidebar({
     setDragOverKey(null);
   };
 
-  return (
-    <aside className="sidebar" aria-label="Database tables">
-      <div className="sidebar-head">
-        <div className="filter-wrap">
-          <Search size={13} className="filter-icon" />
-          <input
-            ref={filterRef}
-            className="text-input filter-input"
-            placeholder="Filter tables… (/)"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            aria-label="Filter schema or table"
-          />
-          {filter && (
-            <button
-              type="button"
-              className="filter-clear"
-              onClick={() => {
-                setFilter('');
-                filterRef.current?.focus();
-              }}
-              aria-label="Clear filter"
-            >
-              <X size={12} />
-            </button>
-          )}
-        </div>
+  const handlePinKeyReorder = (e: React.KeyboardEvent, fullName: string) => {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    const idx = pinnedKeys.indexOf(fullName);
+    const nextIdx = idx + (e.key === 'ArrowUp' ? -1 : 1);
+    if (idx < 0 || nextIdx < 0 || nextIdx >= pinnedKeys.length) return;
+    e.preventDefault();
+    const next = [...pinnedKeys];
+    [next[idx], next[nextIdx]] = [next[nextIdx]!, next[idx]!];
+    onReorderPins(next);
+  };
 
-        <label className="sidebar-toggle-row">
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <input
-              type="checkbox"
-              checked={onlyChanged}
-              onChange={(e) => setOnlyChanged(e.target.checked)}
-            />
-            Only changed tables
-          </span>
-          <span className="mono schema-count">
-            {changedTableCount}/{tables.length}
-          </span>
+  return (
+    <nav className={`sidebar ${open ? 'open' : ''}`} aria-label="Database tables">
+      <div className="side-search">
+        <Search size={15} className="s-ic" />
+        <label className="sr" htmlFor="tableFilterInput">
+          Filter tables
         </label>
+        <input
+          id="tableFilterInput"
+          ref={filterRef}
+          type="search"
+          placeholder="Filter tables"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && filter) {
+              setFilter('');
+            }
+          }}
+          autoComplete="off"
+        />
+        <kbd aria-hidden="true">/</kbd>
       </div>
 
-      {/* Pinned Tables */}
-      <section className="pinned-section" aria-label="Pinned tables">
-        <div className="section-heading-row">
-          <button
-            type="button"
-            className="section-toggle"
-            onClick={() => setPinnedCollapsed((v) => !v)}
-            aria-expanded={!pinnedCollapsed}
-          >
-            {pinnedCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-            <Pin size={10} />
-            <span>Pinned</span>
-            <span className="mono schema-count">{pinnedKeys.length}</span>
-          </button>
+      <div className="side-filter-row">
+        <label>
+          <input
+            type="checkbox"
+            checked={onlyChanged}
+            onChange={(e) => setOnlyChanged(e.target.checked)}
+          />
+          <span>Only changed</span>
+        </label>
+        <span className="mono">
+          {changedTableCount}/{tables.length}
+        </span>
+      </div>
 
-          <button
-            type="button"
-            className={`pin-scope-btn ${pinScopeShared ? 'active' : ''}`}
-            onClick={onTogglePinScope}
-            title={
-              pinScopeShared
-                ? 'Pins are shared across Local, Staging, and Live — click to make per-environment'
-                : `Pins are stored for ${activeEnv} only — click to share across all environments`
-            }
-          >
-            {pinScopeShared ? <Globe size={10} /> : <Layers size={10} />}
-            <span>{pinScopeShared ? 'All envs' : 'This env'}</span>
-          </button>
+      <div className="side-scroll">
+        {/* Pinned */}
+        <div className="side-head">
+          <span>Pinned</span>
+          <span className="seg" role="group" aria-label="Pinned tables apply to">
+            <button
+              type="button"
+              aria-pressed={pinScopeShared}
+              onClick={() => !pinScopeShared && onTogglePinScope()}
+            >
+              All envs
+            </button>
+            <button
+              type="button"
+              aria-pressed={!pinScopeShared}
+              onClick={() => pinScopeShared && onTogglePinScope()}
+            >
+              This env
+            </button>
+          </span>
         </div>
 
-        {!pinnedCollapsed && (
-          <>
-            {pinnedKeys.length === 0 ? (
-              <div className="pinned-empty">Star a table to keep it here.</div>
-            ) : (
-              <div className="pinned-list">
-                {pinnedKeys.map((fullName) => {
-                  const found = tableMap.get(fullName);
-                  const dotIdx = fullName.indexOf('.');
-                  const schema = dotIdx >= 0 ? fullName.slice(0, dotIdx) : '';
-                  const table = dotIdx >= 0 ? fullName.slice(dotIdx + 1) : fullName;
-                  const active =
-                    Boolean(found) && schema === selectedSchema && table === selectedTable;
-                  const total = found ? changeTotal(found) : 0;
+        {filteredPins.length === 0 ? (
+          <p className="empty-note">
+            {filter.trim()
+              ? 'No pinned table matches.'
+              : `Nothing pinned for ${pinScopeShared ? 'all environments' : envLabel} yet. Open a table and choose Pin.`}
+          </p>
+        ) : (
+          <ul>
+            {filteredPins.map((fullName) => {
+              const found = tableMap.get(fullName);
+              const dotIdx = fullName.indexOf('.');
+              const schema = dotIdx >= 0 ? fullName.slice(0, dotIdx) : '';
+              const table = dotIdx >= 0 ? fullName.slice(dotIdx + 1) : fullName;
+              const active = Boolean(found) && schema === selectedSchema && table === selectedTable;
+              const total = found ? changeTotal(found) : 0;
 
-                  return (
-                    <div
-                      key={fullName}
-                      className={`table-row ${active ? 'selected' : ''} ${
-                        !found ? 'missing' : ''
-                      } ${dragOverKey === fullName ? 'drag-over' : ''}`}
-                      draggable
-                      onDragStart={(e) => {
-                        setDraggedKey(fullName);
-                        e.dataTransfer.effectAllowed = 'move';
-                        e.dataTransfer.setData('text/plain', fullName);
-                      }}
-                      onDragOver={(e) => {
-                        if (!draggedKey || draggedKey === fullName) return;
-                        e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
-                        setDragOverKey(fullName);
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverKey === fullName) setDragOverKey(null);
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        handleDropOnPin(fullName);
-                      }}
-                      onDragEnd={() => {
-                        setDraggedKey(null);
-                        setDragOverKey(null);
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="table-btn"
-                        disabled={!found}
-                        onClick={() => found && onSelectTable(found.schemaName, found.tableName)}
-                        title={
-                          found
-                            ? `${found.fullName} (~${found.estimatedRows} rows) — drag to reorder`
-                            : `${fullName} — not in ${activeEnv}`
-                        }
-                      >
-                        <span
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            minWidth: 0,
-                            overflow: 'hidden',
-                          }}
-                        >
-                          <span className="mono table-name">{table}</span>
-                          {found ? (
-                            <span className="mono table-schema-hint">{schema}</span>
-                          ) : (
-                            <span className="table-schema-hint">not in {activeEnv}</span>
-                          )}
-                        </span>
-
-                        {found && total > 0 && (
-                          <span className="mini-change mono" title={`${total} recent changes`}>
-                            <span
-                              className="mini-change-dot"
-                              style={{ background: dominantColor(found) }}
-                            />
-                            {total}
-                          </span>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        className="pin-icon-btn pinned"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTogglePin(fullName);
-                        }}
-                        title={`Unpin ${fullName}`}
-                        aria-label={`Unpin ${fullName}`}
-                        aria-pressed="true"
-                      >
-                        <Star size={12} fill="currentColor" strokeWidth={1.75} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-      </section>
-
-      {/* Schema Groups */}
-      <div className="sidebar-list">
-        {grouped.map(([schema, list]) => {
-          const isCollapsed = collapsed[schema] ?? false;
-          const schemaChanges = list.reduce((acc, t) => acc + t.totalRecentEvents, 0);
-          return (
-            <div key={schema} className="schema-group">
-              <button
-                type="button"
-                className="schema-btn"
-                onClick={() => setCollapsed((p) => ({ ...p, [schema]: !isCollapsed }))}
-                aria-expanded={!isCollapsed}
-              >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                  <span className="mono">{schema}</span>
-                </span>
-                <span className="mono schema-count" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  {schemaChanges > 0 && (
-                    <span className="mini-change" title={`${schemaChanges} recent events in ${schema}`}>
-                      <span
-                        className="mini-change-dot"
-                        style={{ background: 'var(--diff-manual-bar)' }}
-                      />
-                      {schemaChanges}
+              return (
+                <li
+                  key={fullName}
+                  draggable
+                  className={`titem-row ${!found ? 'missing' : ''} ${dragOverKey === fullName ? 'drag-over' : ''}`}
+                  onDragStart={(e) => {
+                    setDraggedKey(fullName);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', fullName);
+                  }}
+                  onDragOver={(e) => {
+                    if (!draggedKey || draggedKey === fullName) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    setDragOverKey(fullName);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverKey === fullName) setDragOverKey(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    handleDropOnPin(fullName);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedKey(null);
+                    setDragOverKey(null);
+                  }}
+                  onKeyDown={(e) => handlePinKeyReorder(e, fullName)}
+                >
+                  <button
+                    type="button"
+                    className="titem"
+                    aria-current={active ? 'true' : undefined}
+                    disabled={!found}
+                    onClick={() => found && onSelectTable(found.schemaName, found.tableName)}
+                    title={
+                      found
+                        ? `${found.fullName} — drag to reorder, or Alt+Up/Down`
+                        : `${fullName} — not in ${activeEnv}`
+                    }
+                  >
+                    <Pin size={14} className="t-ic" />
+                    <span className="name">
+                      <span className="schema-hint">{schema ? `${schema}.` : ''}</span>
+                      {table}
                     </span>
-                  )}
-                  <span>{list.length}</span>
-                </span>
-              </button>
+                    {found && total > 0 ? (
+                      <span className={badgeTone(found)} title={`${total} recent changes`}>
+                        {total}
+                      </span>
+                    ) : found ? (
+                      <span className="cnt">{found.estimatedRows.toLocaleString()}</span>
+                    ) : (
+                      <span className="tag">missing</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="pin-mini pinned"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onTogglePin(fullName);
+                    }}
+                    title={`Unpin ${fullName}`}
+                    aria-label={`Unpin ${fullName}`}
+                    aria-pressed="true"
+                  >
+                    <Pin size={12} fill="currentColor" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
 
-              {!isCollapsed &&
-                list.map((t) => {
-                  const active = t.schemaName === selectedSchema && t.tableName === selectedTable;
-                  const pinned = pinnedSet.has(t.fullName);
-                  const total = changeTotal(t);
-                  return (
-                    <div
-                      key={t.fullName}
-                      className={`table-row indented ${active ? 'selected' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        className="table-btn"
-                        onClick={() => onSelectTable(t.schemaName, t.tableName)}
-                        title={`${t.fullName} (~${t.estimatedRows} rows)`}
-                      >
-                        <span className="mono table-name">{t.tableName}</span>
-
-                        {total > 0 && (
-                          <span
-                            className="mini-change mono"
-                            title={`+${t.recentInserts} new · ${t.recentManualUpdates} manual · ${t.recentMysqlSync} sync · -${t.recentDeletes} del`}
-                          >
+        {/* Schemas */}
+        {grouped.map(([schema, list]) => {
+          const isOpen = filter.trim() ? true : !(collapsed[schema] ?? false);
+          return (
+            <div key={schema}>
+              <div className="side-head">
+                <button
+                  type="button"
+                  className="schema"
+                  aria-expanded={isOpen}
+                  onClick={() => setCollapsed((p) => ({ ...p, [schema]: isOpen }))}
+                >
+                  <ChevronDown size={12} className="chev" />
+                  <span>{schema}</span>
+                </button>
+                <span>{list.length}</span>
+              </div>
+              {isOpen && (
+                <ul>
+                  {list.map((t) => {
+                    const active = t.schemaName === selectedSchema && t.tableName === selectedTable;
+                    const pinned = pinnedSet.has(t.fullName);
+                    const total = changeTotal(t);
+                    return (
+                      <li key={t.fullName} className="titem-row">
+                        <button
+                          type="button"
+                          className="titem"
+                          aria-current={active ? 'true' : undefined}
+                          onClick={() => onSelectTable(t.schemaName, t.tableName)}
+                          title={`${t.fullName} (~${t.estimatedRows.toLocaleString()} rows)`}
+                        >
+                          <Table2 size={14} className="t-ic" />
+                          <span className="name">{t.tableName}</span>
+                          {!t.trackerAttached && (
+                            <span className="tag warn" title="No change trigger attached yet">
+                              no trig
+                            </span>
+                          )}
+                          {total > 0 ? (
                             <span
-                              className="mini-change-dot"
-                              style={{ background: dominantColor(t) }}
-                            />
-                            {total}
-                          </span>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        className={`pin-icon-btn ${pinned ? 'pinned' : ''}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTogglePin(t.fullName);
-                        }}
-                        title={pinned ? `Unpin ${t.fullName}` : `Pin ${t.fullName}`}
-                        aria-label={pinned ? `Unpin ${t.fullName}` : `Pin ${t.fullName}`}
-                        aria-pressed={pinned}
-                      >
-                        <Star
-                          size={12}
-                          fill={pinned ? 'currentColor' : 'none'}
-                          strokeWidth={1.75}
-                        />
-                      </button>
-                    </div>
-                  );
-                })}
+                              className={badgeTone(t)}
+                              title={`+${t.recentInserts} new · ${t.recentManualUpdates} manual · ${t.recentMysqlSync} sync · -${t.recentDeletes} del`}
+                            >
+                              {total}
+                            </span>
+                          ) : (
+                            <span className="cnt">{t.estimatedRows.toLocaleString()}</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className={`pin-mini ${pinned ? 'pinned' : ''}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onTogglePin(t.fullName);
+                          }}
+                          title={pinned ? `Unpin ${t.fullName}` : `Pin ${t.fullName}`}
+                          aria-label={pinned ? `Unpin ${t.fullName}` : `Pin ${t.fullName}`}
+                          aria-pressed={pinned}
+                        >
+                          <Pin size={12} fill={pinned ? 'currentColor' : 'none'} />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           );
         })}
 
         {grouped.length === 0 && (
-          <div className="empty-state" style={{ padding: '24px 12px' }}>
-            <div style={{ fontSize: 12 }}>No matching tables in this filter.</div>
-          </div>
+          <p className="empty-note">
+            {filter.trim()
+              ? `No table or view matches “${filter}”.`
+              : onlyChanged
+                ? 'No tables have changes in this window.'
+                : 'No accessible tables found.'}
+          </p>
         )}
       </div>
-    </aside>
+
+      <div className="side-foot">
+        <div className="row">
+          <Zap size={14} />
+          <span>Change tracking</span>
+        </div>
+        <div
+          className="meter"
+          role="img"
+          aria-label={`${trackedCount} of ${tables.length} tables tracked`}
+        >
+          <i style={{ width: `${trackPct}%` }} />
+        </div>
+        <span>
+          {trackedCount} of {tables.length} tables tracked in {envLabel}. History stays in your own database.
+        </span>
+      </div>
+    </nav>
   );
 }

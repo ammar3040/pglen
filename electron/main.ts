@@ -71,13 +71,14 @@ async function boot() {
     { role: 'editMenu' },
   ]));
 
-  const iconPath = path.join(resolved.rootDir, 'electron', 'icon.ico');
+  const iconFile = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const iconPath = path.join(resolved.rootDir, 'electron', iconFile);
   mainWindow = new BrowserWindow({
     width: 1460,
     height: 920,
     minWidth: 1080,
     minHeight: 700,
-    backgroundColor: '#000000',
+    backgroundColor: '#0C1112',
     title: 'PgLens',
     ...(fs.existsSync(iconPath) ? { icon: iconPath } : {}),
     webPreferences: {
@@ -87,12 +88,35 @@ async function boot() {
     },
   });
 
+  const targetUrl = devUiUrl || started.url;
+  const allowedOrigin = new URL(targetUrl).origin;
+
   mainWindow.webContents.setWindowOpenHandler(({ url }: { url: string }) => {
-    void shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // ignore malformed URLs
+    }
     return { action: 'deny' };
   });
 
-  const targetUrl = devUiUrl || started.url;
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      if (new URL(url).origin !== allowedOrigin) {
+        event.preventDefault();
+        const parsed = new URL(url);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          void shell.openExternal(parsed.toString());
+        }
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
   await mainWindow.loadURL(targetUrl);
 
   mainWindow.on('closed', () => {

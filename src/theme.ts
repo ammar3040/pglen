@@ -1,7 +1,7 @@
 export type ThemeMode = 'dark' | 'light';
-export type RowDensity = 'compact' | 'default' | 'comfortable';
-export type FontSizeOption = 12 | 13 | 14;
-export type FontFamilyOption = 'inter' | 'ibm' | 'mono';
+export type RowDensity = 'compact' | 'regular' | 'comfortable';
+export type FontSizeOption = 12 | 13 | 14.5;
+export type FontFamilyOption = 'manrope' | 'inter' | 'ibm' | 'mono';
 
 export interface AppearancePrefs {
   mode: ThemeMode;
@@ -13,33 +13,32 @@ export interface AppearancePrefs {
   monoValues: boolean;
 }
 
-export const PREFS_STORAGE_KEY = 'jd-inspector:prefs:v2';
+export const PREFS_STORAGE_KEY = 'jd-inspector:prefs:v3';
 
 export const ACCENT_PRESETS = [
+  { id: 'emerald', label: 'Green', hex: '#5CE1A9' },
+  { id: 'violet', label: 'Violet', hex: '#A78BFA' },
+  { id: 'crimson', label: 'Dark red', hex: '#A3142E' },
   { id: 'blue', label: 'Blue', hex: '#3B82F6' },
-  { id: 'red', label: 'Red', hex: '#EF4444' },
-  { id: 'emerald', label: 'Emerald', hex: '#10B981' },
-  { id: 'violet', label: 'Violet', hex: '#8B5CF6' },
   { id: 'amber', label: 'Amber', hex: '#F59E0B' },
-  { id: 'cyan', label: 'Cyan', hex: '#06B6D4' },
-  { id: 'rose', label: 'Rose', hex: '#F43F5E' },
-  { id: 'indigo', label: 'Indigo', hex: '#6366F1' },
+  { id: 'cyan', label: 'Cyan', hex: '#38BDF8' },
 ] as const;
 
 export const FONT_FAMILY_STACKS: Record<FontFamilyOption, string> = {
-  inter: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-  ibm: "'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+  manrope: "'Manrope', system-ui, -apple-system, 'Segoe UI', sans-serif",
+  inter: "'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif",
+  ibm: "'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif",
   mono: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
 };
 
 export const DEFAULT_PREFS: AppearancePrefs = {
   mode: 'dark',
   accent: ACCENT_PRESETS[0].hex,
-  density: 'default',
+  density: 'regular',
   wrapCells: false,
   fontSize: 13,
-  fontFamily: 'inter',
-  monoValues: false,
+  fontFamily: 'manrope',
+  monoValues: true,
 };
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
@@ -59,17 +58,6 @@ function hexToRgb(hex: string): [number, number, number] {
   ];
 }
 
-function rgbToHex(r: number, g: number, b: number): string {
-  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
-  return (
-    '#' +
-    [clamp(r), clamp(g), clamp(b)]
-      .map((n) => n.toString(16).padStart(2, '0'))
-      .join('')
-      .toUpperCase()
-  );
-}
-
 function relativeLuminance(r: number, g: number, b: number): number {
   const toLinear = (v: number) => {
     const s = v / 255;
@@ -80,21 +68,38 @@ function relativeLuminance(r: number, g: number, b: number): number {
 
 export function readInitialPrefs(): AppearancePrefs {
   try {
-    const raw =
-      window.localStorage.getItem(PREFS_STORAGE_KEY) ??
-      window.localStorage.getItem('jd-inspector:prefs:v1');
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) {
-      const legacyAccent = window.localStorage.getItem('jd-inspector:accent:v1');
-      return { ...DEFAULT_PREFS, accent: normalizeAccentHex(legacyAccent) };
+      // Gently migrate mode/wrap from older prefs while adopting the new Manrope + Emerald theme
+      const legacyRaw = window.localStorage.getItem('jd-inspector:prefs:v2');
+      if (legacyRaw) {
+        const legacy = JSON.parse(legacyRaw) as Record<string, unknown>;
+        return {
+          ...DEFAULT_PREFS,
+          mode: legacy.mode === 'light' ? 'light' : 'dark',
+          wrapCells: Boolean(legacy.wrapCells),
+        };
+      }
+      return DEFAULT_PREFS;
     }
-    const parsed = JSON.parse(raw) as Partial<AppearancePrefs>;
+    const parsed = JSON.parse(raw) as Partial<Omit<AppearancePrefs, 'density' | 'fontSize' | 'fontFamily'>> & {
+      density?: string;
+      fontSize?: number;
+      fontFamily?: string;
+    };
     const mode: ThemeMode = parsed.mode === 'light' ? 'light' : 'dark';
     const density: RowDensity =
-      parsed.density === 'compact' || parsed.density === 'comfortable' ? parsed.density : 'default';
+      parsed.density === 'compact' || parsed.density === 'comfortable' || parsed.density === 'relaxed'
+        ? parsed.density === 'relaxed'
+          ? 'comfortable'
+          : parsed.density
+        : 'regular';
     const fontSize: FontSizeOption =
-      parsed.fontSize === 12 || parsed.fontSize === 14 ? parsed.fontSize : 13;
+      parsed.fontSize === 12 || parsed.fontSize === 14.5 ? parsed.fontSize : 13;
     const fontFamily: FontFamilyOption =
-      parsed.fontFamily === 'ibm' || parsed.fontFamily === 'mono' ? parsed.fontFamily : 'inter';
+      parsed.fontFamily === 'inter' || parsed.fontFamily === 'ibm' || parsed.fontFamily === 'mono'
+        ? parsed.fontFamily
+        : 'manrope';
     return {
       mode,
       accent: normalizeAccentHex(parsed.accent),
@@ -102,7 +107,7 @@ export function readInitialPrefs(): AppearancePrefs {
       wrapCells: Boolean(parsed.wrapCells),
       fontSize,
       fontFamily,
-      monoValues: Boolean(parsed.monoValues),
+      monoValues: parsed.monoValues !== undefined ? Boolean(parsed.monoValues) : true,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -113,41 +118,29 @@ export function applyAppearancePrefs(prefs: AppearancePrefs): AppearancePrefs {
   const hex = normalizeAccentHex(prefs.accent);
   const [r, g, b] = hexToRgb(hex);
   const lum = relativeLuminance(r, g, b);
-  const fg = lum > 0.44 ? '#09090B' : '#FFFFFF';
-  const hover =
-    prefs.mode === 'dark'
-      ? lum < 0.5
-        ? rgbToHex(r + (255 - r) * 0.14, g + (255 - g) * 0.14, b + (255 - b) * 0.14)
-        : rgbToHex(r * 0.86, g * 0.86, b * 0.86)
-      : rgbToHex(r * 0.85, g * 0.85, b * 0.85);
+  const onPrimary = lum < 0.42 ? '#FFFFFF' : 'oklch(0.16 0.03 170)';
+  const isDarkAccent = lum < 0.25;
 
-  const softAlpha = prefs.mode === 'dark' ? 0.15 : 0.1;
-  const borderAlpha = prefs.mode === 'dark' ? 0.42 : 0.36;
-
-  const accentText =
-    prefs.mode === 'light' && lum > 0.52
-      ? rgbToHex(r * 0.62, g * 0.62, b * 0.62)
-      : hex;
-
-  const rowHeight = prefs.density === 'compact' ? '30px' : prefs.density === 'comfortable' ? '46px' : '38px';
-  const cellPadY = prefs.density === 'compact' ? '4px' : prefs.density === 'comfortable' ? '10px' : '7px';
-
+  const rh = prefs.density === 'compact' ? '30px' : prefs.density === 'comfortable' ? '44px' : '36px';
   const root = document.documentElement;
+  root.dataset.theme = prefs.mode;
+  root.style.setProperty('--primary', hex);
+  root.style.setProperty('--on-primary', onPrimary);
   if (prefs.mode === 'light') {
-    root.dataset.mode = 'light';
+    root.style.setProperty('--primary-text', 'color-mix(in oklab, var(--primary) 52%, black)');
+    root.style.setProperty('--primary-deep', 'color-mix(in oklab, var(--primary) 38%, white)');
+  } else if (isDarkAccent) {
+    root.style.setProperty('--primary-text', 'color-mix(in oklab, var(--primary) 55%, white)');
+    root.style.setProperty('--primary-deep', 'color-mix(in oklab, var(--primary) 46%, black)');
   } else {
-    delete root.dataset.mode;
+    root.style.setProperty('--primary-text', hex);
+    root.style.setProperty('--primary-deep', 'color-mix(in oklab, var(--primary) 46%, black)');
   }
-  root.style.setProperty('--font-sans', FONT_FAMILY_STACKS[prefs.fontFamily]);
-  root.style.setProperty('--accent', hex);
-  root.style.setProperty('--accent-text', accentText);
-  root.style.setProperty('--accent-hover', hover);
-  root.style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, ${softAlpha})`);
-  root.style.setProperty('--accent-border', `rgba(${r}, ${g}, ${b}, ${borderAlpha})`);
-  root.style.setProperty('--accent-fg', fg);
-  root.style.setProperty('--row-height', rowHeight);
-  root.style.setProperty('--cell-pad-y', cellPadY);
-  root.style.setProperty('--base-font-size', `${prefs.fontSize}px`);
+
+  root.style.setProperty('--font-ui', FONT_FAMILY_STACKS[prefs.fontFamily]);
+  root.style.setProperty('--font-cell', prefs.monoValues ? 'var(--font-mono)' : 'var(--font-ui)');
+  root.style.setProperty('--rh', rh);
+  root.style.setProperty('--fs', `${prefs.fontSize}px`);
 
   return { ...prefs, accent: hex };
 }

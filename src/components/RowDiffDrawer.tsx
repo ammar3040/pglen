@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Clock, Code2, Copy, X } from 'lucide-react';
+import { Check, Code2, Copy } from 'lucide-react';
 import { api } from '../api/client';
 import type { AnnotatedRow, ChangeEventRecord, ColumnMeta, EnvId } from '../../server/types';
 
@@ -10,8 +10,10 @@ interface Props {
   columns: ColumnMeta[];
   row: AnnotatedRow;
   selectedColumn?: string | null;
-  onClose: () => void;
+  sampleEvents?: ChangeEventRecord[];
 }
+
+const qi = (ident: string): string => `"${ident.replace(/"/g, '""')}"`;
 
 function fmt(v: unknown): string {
   if (v === null || v === undefined) return 'NULL';
@@ -32,18 +34,25 @@ function buildSqlPreview(
   columns: ColumnMeta[],
   row: AnnotatedRow,
 ): string {
-  const fqtn = `"${schemaName}"."${tableName}"`;
+  const fqtn = `${qi(schemaName)}.${qi(tableName)}`;
   const pkCols = columns.filter((c) => c.isPk);
   const where =
     pkCols.length > 0
-      ? pkCols.map((c) => `"${c.name}" = ${sqlLiteral(row.values[c.name])}`).join(' AND ')
+      ? pkCols
+          .map((c) => {
+            const v = row.values[c.name];
+            return v === null || v === undefined
+              ? `${qi(c.name)} IS NULL`
+              : `${qi(c.name)} = ${sqlLiteral(v)}`;
+          })
+          .join(' AND ')
       : `/* pk: ${row.pkText} */`;
 
   if (row.rowHighlight === 'deleted') {
     return `DELETE FROM ${fqtn}\nWHERE ${where};`;
   }
   if (row.rowHighlight === 'new_row' || row.rowHighlight === 'mysql_new_row') {
-    const names = columns.map((c) => `"${c.name}"`).join(', ');
+    const names = columns.map((c) => qi(c.name)).join(', ');
     const vals = columns.map((c) => sqlLiteral(row.values[c.name])).join(', ');
     return `INSERT INTO ${fqtn} (${names})\nVALUES (${vals});`;
   }
@@ -52,34 +61,39 @@ function buildSqlPreview(
     return `-- No changed cells in window for ${fqtn}\nSELECT * FROM ${fqtn}\nWHERE ${where};`;
   }
   const sets = changedNames
-    .map((name) => `  "${name}" = ${sqlLiteral(row.values[name])}`)
+    .map((name) => `  ${qi(name)} = ${sqlLiteral(row.values[name])}`)
     .join(',\n');
   return `UPDATE ${fqtn}\nSET\n${sets}\nWHERE ${where};`;
 }
 
-export function RowDiffDrawer({ envId, schemaName, tableName, columns, row, selectedColumn, onClose }: Props) {
+export function RowDiffDrawer({
+  envId,
+  schemaName,
+  tableName,
+  columns,
+  row,
+  selectedColumn,
+  sampleEvents,
+}: Props) {
   const [history, setHistory] = useState<ChangeEventRecord[]>([]);
   const [auditEvents, setAuditEvents] = useState<Array<Record<string, unknown>>>([]);
   const [loading, setLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const [showUnchanged, setShowUnchanged] = useState(
-    () => row.changedCellCount === 0,
-  );
+  const [inspectFullRow, setInspectFullRow] = useState(false);
   const [copied, setCopied] = useState<'json' | 'sql' | null>(null);
 
   useEffect(() => {
-    setShowUnchanged(row.changedCellCount === 0);
-  }, [row.pkText, row.changedCellCount]);
+    setInspectFullRow(false);
+  }, [row.pkText, selectedColumn]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
-  useEffect(() => {
+    if (sampleEvents) {
+      setHistory(sampleEvents.filter((ev) => ev.rowPkText === row.pkText));
+      setAuditEvents([]);
+      setHistoryError(null);
+      setLoading(false);
+      return;
+    }
     let alive = true;
     setLoading(true);
     setHistory([]);
@@ -92,285 +106,216 @@ export function RowDiffDrawer({ envId, schemaName, tableName, columns, row, sele
         setHistory(res.events);
         setAuditEvents(res.auditEvents);
       })
-      .catch((err) => { if (alive) setHistoryError(String(err)); })
+      .catch((err) => {
+        if (alive) setHistoryError(err instanceof Error ? err.message : String(err));
+      })
       .finally(() => {
         if (alive) setLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [envId, schemaName, tableName, row.pkText, row.rowChangedAt]);
+  }, [envId, schemaName, tableName, row.pkText, row.rowChangedAt, sampleEvents]);
 
-  const { changedCols, unchangedCount } = useMemo(() => {
-    const changed = columns.filter((c) => Boolean(row.changedCells[c.name]));
-    return { changedCols: changed, unchangedCount: columns.length - changed.length };
-  }, [columns, row.changedCells]);
+  const activeColumn = inspectFullRow ? null : selectedColumn;
 
-  const visibleColumns = selectedColumn
-    ? columns.filter((col) => col.name === selectedColumn)
-    : showUnchanged ? columns : changedCols;
-  const visibleHistory = selectedColumn
-    ? history.filter((ev) => ev.changedCols.includes(selectedColumn)) : history;
+  const visibleColumns = useMemo(
+    () => (activeColumn ? columns.filter((c) => c.name === activeColumn) : columns),
+    [columns, activeColumn],
+  );
+
+  const visibleHistory = useMemo(
+    () =>
+      activeColumn
+        ? history.filter((ev) => ev.changedCols.includes(activeColumn))
+        : history,
+    [history, activeColumn],
+  );
 
   const copyText = (kind: 'json' | 'sql', content: string) => {
-    void navigator.clipboard.writeText(content).then(() => {
-      setCopied(kind);
-      window.setTimeout(() => setCopied((cur) => (cur === kind ? null : cur)), 1400);
-    });
+    void navigator.clipboard
+      .writeText(content)
+      .then(() => {
+        setCopied(kind);
+        window.setTimeout(() => setCopied((cur) => (cur === kind ? null : cur)), 1400);
+      })
+      .catch(() => undefined);
   };
 
   return (
-    <div className="overlay overlay-drawer" onClick={onClose}>
-      <div
-        className="drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Row diff for ${schemaName}.${tableName}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="panel-head">
-          <div style={{ minWidth: 0 }}>
-            <div className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tableName}</span>
-              <span className="table-schema-pill">{schemaName}</span>
-            </div>
-            <div className="mono muted" style={{ fontSize: 11, marginTop: 2 }}>
-              {row.pkText || 'Row'}
-              {row.mysqlOrigin
-                ? ` · MySQL ${row.mysqlOrigin.legacyTable} #${row.mysqlOrigin.legacyId}`
-                : ' · Native PostgreSQL'}
-            </div>
-          </div>
-          <button type="button" className="btn btn-quiet btn-icon" onClick={onClose} aria-label="Close drawer">
-            <X size={15} />
+    <div className="detail">
+      <span className="brace">
+        {`{ ${schemaName}.${tableName} `}
+        <i>{'}_'}</i>
+      </span>
+      <h2 style={{ marginTop: 8 }}>{row.pkText || 'Row'}</h2>
+      <p className="sub">
+        {row.mysqlOrigin
+          ? `MySQL ${row.mysqlOrigin.legacyTable} #${row.mysqlOrigin.legacyId}`
+          : row.rowChangedAt
+            ? `${row.rowSourceKind ?? 'Changed'} · ${new Date(row.rowChangedAt).toLocaleString()}`
+            : 'No recent changes to this row'}
+      </p>
+
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 12 }}>
+        {selectedColumn && (
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => setInspectFullRow((v) => !v)}
+          >
+            {inspectFullRow ? `Only ${selectedColumn}` : 'View full row'}
           </button>
+        )}
+        <button
+          type="button"
+          className="btn sm"
+          onClick={() =>
+            copyText(
+              'json',
+              JSON.stringify(
+                {
+                  table: `${schemaName}.${tableName}`,
+                  pk: row.pkText,
+                  values: row.values,
+                  changedCells: row.changedCells,
+                },
+                null,
+                2,
+              ),
+            )
+          }
+        >
+          {copied === 'json' ? <Check size={12} /> : <Copy size={12} />}
+          <span>{copied === 'json' ? 'Copied' : 'JSON'}</span>
+        </button>
+        <button
+          type="button"
+          className="btn sm"
+          onClick={() => copyText('sql', buildSqlPreview(schemaName, tableName, columns, row))}
+        >
+          {copied === 'sql' ? <Check size={12} /> : <Code2 size={12} />}
+          <span>{copied === 'sql' ? 'Copied' : 'SQL'}</span>
+        </button>
+      </div>
+
+      <dl className="fields">
+        {visibleColumns.map((col) => {
+          const changed = row.changedCells[col.name];
+          const val = row.values[col.name];
+          const chgCls = changed
+            ? changed.sourceKind === 'mysql_sync'
+              ? 'chg sync'
+              : changed.sourceKind === 'app_write'
+                ? 'chg api'
+                : 'chg'
+            : '';
+          return (
+            <div key={col.name} className={chgCls}>
+              <dt title={col.dataType}>{col.name}</dt>
+              <dd>
+                {changed && changed.sourceKind !== 'timestamp_fallback' ? (
+                  <>
+                    <s>{fmt(changed.beforeVal)}</s>
+                    <em>{fmt(val)}</em>
+                  </>
+                ) : val === null || val === undefined ? (
+                  <span style={{ color: 'var(--faint)' }}>NULL</span>
+                ) : (
+                  fmt(val)
+                )}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+
+      <h3>History ({visibleHistory.length})</h3>
+      {loading && <p className="empty-note">Loading history…</p>}
+      {historyError && (
+        <div className="alert-note alert-err" role="alert">
+          {historyError}
         </div>
+      )}
+      {!loading && !historyError && visibleHistory.length === 0 && (
+        <p className="empty-note">
+          {activeColumn ? (
+            <>
+              No recorded history for column <code>{activeColumn}</code> in the latest 100 events.
+            </>
+          ) : (
+            <>
+              No <code>jd_inspector.change_events</code> recorded for this row yet.
+            </>
+          )}
+        </p>
+      )}
 
-        <div className="panel-body">
-          <div className="card">
-            <div className="card-header" style={{ flexWrap: 'wrap' }}>
-              <span>{selectedColumn ? `Cell: ${selectedColumn}` : 'Field Comparison'} (latest change)</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                  onClick={() =>
-                    copyText(
-                      'json',
-                      JSON.stringify(
-                        {
-                          table: `${schemaName}.${tableName}`,
-                          pk: row.pkText,
-                          values: row.values,
-                          changedCells: row.changedCells,
-                        },
-                        null,
-                        2,
-                      ),
-                    )
-                  }
-                >
-                  {copied === 'json' ? <Check size={11} /> : <Copy size={11} />}
-                  <span>{copied === 'json' ? 'Copied' : 'Copy JSON'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                  onClick={() => copyText('sql', buildSqlPreview(schemaName, tableName, columns, row))}
-                >
-                  {copied === 'sql' ? <Check size={11} /> : <Code2 size={11} />}
-                  <span>{copied === 'sql' ? 'Copied' : 'Copy SQL'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div style={{ overflowX: 'auto', border: '1px solid var(--hairline)', borderRadius: 'var(--radius-sm)' }}>
-              <table className="diff-table" style={{ width: '100%' }}>
-                <thead>
-                  <tr>
-                    <th style={{ width: 130 }}>Field</th>
-                    <th>Before</th>
-                    <th>After</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleColumns.map((c) => {
-                    const changed = row.changedCells[c.name];
-                    const val = row.values[c.name];
-                    const isNull = val === null || val === undefined;
-                    return (
-                      <tr key={c.name} style={{ cursor: 'default' }}>
-                        <td className="mono" style={{ fontWeight: 600, maxWidth: 160 }}>
-                          {c.name}
-                        </td>
-                        <td
-                          className="mono"
-                          style={{
-                            whiteSpace: 'pre-wrap',
-                            wordBreak: 'break-word',
-                            color: changed ? 'var(--diff-old-fg)' : 'var(--text-3)',
-                            textDecoration:
-                              changed && changed.sourceKind !== 'timestamp_fallback'
-                                ? 'line-through'
-                                : undefined,
-                          }}
-                        >
-                          {changed && changed.sourceKind !== 'timestamp_fallback'
-                            ? fmt(changed.beforeVal)
-                            : '—'}
-                        </td>
-                        <td
-                          className={`mono ${changed ? `cell-${changed.sourceKind}` : ''} ${
-                            isNull ? 'cell-null' : ''
-                          }`}
-                          style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
-                        >
-                          {fmt(val)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {visibleColumns.length === 0 && (
-                    <tr style={{ cursor: 'default' }}>
-                      <td colSpan={3} className="muted" style={{ textAlign: 'center', padding: 14 }}>
-                        No modified columns in this window.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {unchangedCount > 0 && row.changedCellCount > 0 && (
-              <div style={{ marginTop: 8 }}>
-                <button
-                  type="button"
-                  className="btn btn-quiet"
-                  style={{ height: 24, padding: '0 6px', fontSize: 11.5 }}
-                  onClick={() => setShowUnchanged((v) => !v)}
-                >
-                  {showUnchanged
-                    ? `Hide unchanged (${unchangedCount})`
-                    : `Show unchanged (${unchangedCount})`}
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="card">
-            <div className="card-header">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Clock size={14} className="muted" />
-                Change History ({visibleHistory.length}; latest 100 row events)
-              </span>
-            </div>
-
-            {loading && <div className="muted" style={{ fontSize: 12 }}>Loading history…</div>}
-            {historyError && <div role="alert">Could not load history: {historyError}</div>}
-            {!loading && history.length === 0 && (
-              <div className="muted" style={{ fontSize: 12 }}>
-                No `jd_inspector.change_events` recorded for this row yet.
-              </div>
-            )}
-
-            <div className="timeline-rail">
-              {visibleHistory.map((ev) => {
-                const nodeColor =
-                  ev.op === 'INSERT'
-                    ? 'var(--diff-added-bar)'
-                    : ev.op === 'DELETE'
-                      ? 'var(--diff-deleted-bar)'
-                      : ev.sourceKind === 'mysql_sync'
-                        ? 'var(--diff-sync-bar)'
-                        : ev.sourceKind === 'app_write'
-                          ? 'var(--diff-api-bar)'
-                          : 'var(--diff-manual-bar)';
-                return (
-                  <div key={ev.id} className="timeline-entry">
-                    <span className="timeline-node" style={{ background: nodeColor }} />
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        flexWrap: 'wrap',
-                        marginBottom: 6,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span
-                          className={`status-chip ${
-                            ev.op === 'INSERT'
-                              ? 'chip-new_row'
-                              : ev.op === 'DELETE'
-                                ? 'chip-deleted'
-                                : `chip-${ev.sourceKind}`
-                          }`}
-                        >
-                          {ev.op} · {ev.sourceKind}
-                        </span>
-                        <span className="mono muted" style={{ fontSize: 11 }}>
-                          {ev.dbUser}
-                          {ev.appName ? ` (${ev.appName})` : ''}
-                        </span>
-                      </div>
-                      <span className="mono muted" style={{ fontSize: 10.5 }}>
-                        {new Date(ev.occurredAt).toLocaleString()} · tx #{ev.txId}
-                      </span>
-                    </div>
-
-                    {ev.op === 'UPDATE' && (
-                      <div style={{ display: 'grid', gap: 4 }}>
-                        {ev.changedCols.filter((col) => !selectedColumn || col === selectedColumn).map((col) => (
-                          <div key={col} className="mono timeline-diff-chip">
-                            <strong>{col}:</strong>{' '}
-                            <span
-                              style={{
-                                color: 'var(--diff-old-fg)',
-                                textDecoration: 'line-through',
-                              }}
-                            >
-                              {fmt(ev.beforeVals?.[col])}
-                            </span>{' '}
-                            <span className="muted">→</span>{' '}
-                            <span style={{ color: 'var(--diff-added-chip-fg)' }}>
-                              {fmt(ev.afterVals?.[col])}
-                            </span>
+      {visibleHistory.length > 0 && (
+        <ul className="feed" style={{ marginTop: 8 }}>
+          {visibleHistory.map((ev) => {
+            const nodeCls =
+              ev.op === 'INSERT'
+                ? ev.sourceKind === 'mysql_sync'
+                  ? 'node s'
+                  : 'node a'
+                : ev.op === 'DELETE'
+                  ? 'node d'
+                  : ev.sourceKind === 'mysql_sync'
+                    ? 'node s'
+                    : ev.sourceKind === 'app_write'
+                      ? 'node api'
+                      : 'node';
+            return (
+              <li key={ev.id}>
+                <i className={nodeCls} />
+                <div style={{ padding: '7px 10px' }}>
+                  <span className="l1">
+                    <span>
+                      {ev.op} · {ev.sourceKind}
+                    </span>
+                    <time>{new Date(ev.occurredAt).toLocaleTimeString()}</time>
+                  </span>
+                  {ev.op === 'UPDATE' && (
+                    <span className="l2">
+                      {ev.changedCols
+                        .filter((c) => !activeColumn || c === activeColumn)
+                        .map((col, idx) => (
+                          <div key={col} style={{ marginTop: idx > 0 ? 3 : 0 }}>
+                            {col}: <s>{fmt(ev.beforeVals?.[col])}</s> → <em>{fmt(ev.afterVals?.[col])}</em>
                           </div>
                         ))}
-                      </div>
-                    )}
+                    </span>
+                  )}
+                  {ev.op === 'INSERT' && (
+                    <span className="l2">Row added ({ev.changedCols.length} columns)</span>
+                  )}
+                  {ev.op === 'DELETE' && (
+                    <pre className="code-block" style={{ marginTop: 6 }}>
+                      {JSON.stringify(ev.beforeVals, null, 2)}
+                    </pre>
+                  )}
+                  <span className="l3">
+                    {ev.dbUser}
+                    {ev.appName ? ` via ${ev.appName}` : ''} · tx #{ev.txId}
+                  </span>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
-                    {ev.op === 'INSERT' && (
-                      <div style={{ fontSize: 11.5, color: 'var(--diff-added-chip-fg)' }}>
-                        Inserted whole row ({ev.changedCols.length} columns captured)
-                      </div>
-                    )}
-
-                    {ev.op === 'DELETE' && (
-                      <pre className="code-block" style={{ marginTop: 6 }}>
-                        {JSON.stringify(ev.beforeVals, null, 2)}
-                      </pre>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {auditEvents.length > 0 && (
-            <div className="card">
-              <div className="card-header">
-                Built-in `audit.audit_events` ({auditEvents.length})
-              </div>
-              <pre className="code-block">{JSON.stringify(auditEvents, null, 2)}</pre>
-            </div>
-          )}
-        </div>
-      </div>
+      {auditEvents.length > 0 && (
+        <>
+          <h3>
+            Audit events ({auditEvents.length})
+          </h3>
+          <pre className="code-block" style={{ marginTop: 6 }}>
+            {JSON.stringify(auditEvents, null, 2)}
+          </pre>
+        </>
+      )}
     </div>
   );
 }

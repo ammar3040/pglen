@@ -26,8 +26,50 @@ const MIME_TYPES: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
   '.ico': 'image/x-icon',
 };
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+class HttpError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+function parseIntParam(raw: string | null, fallback: number, min: number, max: number): number {
+  if (raw === null || raw.trim() === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function resolveStaticFile(distDir: string, pathname: string): string {
+  const root = path.resolve(distDir);
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return path.join(root, 'index.html');
+  }
+  const rel = decoded === '/' ? 'index.html' : decoded.replace(/^[/\\]+/, '');
+  const candidate = path.resolve(root, rel);
+  const relativeToRoot = path.relative(root, candidate);
+  if (
+    relativeToRoot.startsWith('..') ||
+    path.isAbsolute(relativeToRoot) ||
+    !fs.existsSync(candidate) ||
+    !fs.statSync(candidate).isFile()
+  ) {
+    return path.join(root, 'index.html');
+  }
+  return candidate;
+}
 
 function sendJson(res: http.ServerResponse, data: unknown, status = 200): void {
   res.writeHead(status, {
@@ -44,12 +86,22 @@ function sendError(res: http.ServerResponse, err: unknown, status = 400): void {
 
 async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new HttpError('Request body too large', 413);
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {} as T;
-  return JSON.parse(raw) as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    throw new HttpError('Invalid JSON request body', 400);
+  }
 }
 
 export async function startInspectorHttpServer(opts: { port?: number; distDir?: string } = {}): Promise<{
@@ -58,7 +110,8 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
   url: string;
 }> {
   const requestedPort = opts.port ?? Number(process.env.INSPECTOR_API_PORT || 4188);
-  const distDir = opts.distDir ?? path.join(ROOT_DIR, 'dist');
+  const distDir = path.resolve(opts.distDir ?? path.join(ROOT_DIR, 'dist'));
+  let actualPort = requestedPort;
 
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -73,7 +126,7 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
 
     try {
       if (pathname === '/api/health') {
-        sendJson(res, { ok: true, readOnlyBrowse: true, port: requestedPort });
+        sendJson(res, { ok: true, readOnlyBrowse: true, port: actualPort });
         return;
       }
 
@@ -123,7 +176,7 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
 
       if (pathname === '/api/tables' && method === 'GET') {
         const envId = searchParams.get('env') || 'local';
-        const windowMinutes = Number(searchParams.get('windowMinutes') || '60');
+        const windowMinutes = parseIntParam(searchParams.get('windowMinutes'), 60, 1, 525_600);
         const data = await listSchemasAndTables(envId, windowMinutes);
         sendJson(res, data);
         return;
@@ -141,10 +194,10 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
           envId,
           schemaName,
           tableName,
-          windowMinutes: Number(searchParams.get('windowMinutes') || '60'),
+          windowMinutes: parseIntParam(searchParams.get('windowMinutes'), 60, 1, 525_600),
           tab: (searchParams.get('tab') as ColorTab) || 'all',
-          page: Number(searchParams.get('page') || '1'),
-          pageSize: Number(searchParams.get('pageSize') || '50'),
+          page: parseIntParam(searchParams.get('page'), 1, 1, 1_000_000),
+          pageSize: parseIntParam(searchParams.get('pageSize'), 50, 10, 200),
           search: searchParams.get('search') || undefined,
           sortCol: searchParams.get('sortCol') || undefined,
           sortDir: searchParams.get('sortDir') === 'asc' ? 'asc' : 'desc',
@@ -172,12 +225,12 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
         const envId = searchParams.get('env') || 'local';
         const data = await getGlobalTimeline({
           envId,
-          windowMinutes: Number(searchParams.get('windowMinutes') || '60'),
+          windowMinutes: parseIntParam(searchParams.get('windowMinutes'), 60, 1, 525_600),
           sourceFilter: (searchParams.get('source') as ChangeSource | 'all') || 'all',
           opFilter: (searchParams.get('op') as 'INSERT' | 'UPDATE' | 'DELETE' | 'all') || 'all',
           schemaFilter: searchParams.get('schema') || 'all',
           excludeSessions: searchParams.get('excludeSessions') === '1',
-          limit: Number(searchParams.get('limit') || '150'),
+          limit: parseIntParam(searchParams.get('limit'), 150, 20, 300),
         });
         sendJson(res, data);
         return;
@@ -229,19 +282,23 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
 
       // Serve built static frontend
       if (!pathname.startsWith('/api/') && fs.existsSync(distDir)) {
-        const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-        let filePath = path.join(distDir, rel);
-        if (!filePath.startsWith(distDir) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-          filePath = path.join(distDir, 'index.html');
-        }
+        const filePath = resolveStaticFile(distDir, pathname);
         const ext = path.extname(filePath).toLowerCase();
-        res.writeHead(200, { 'content-type': MIME_TYPES[ext] || 'application/octet-stream' });
+        res.writeHead(200, {
+          'content-type': MIME_TYPES[ext] || 'application/octet-stream',
+          'x-content-type-options': 'nosniff',
+          'x-frame-options': 'SAMEORIGIN',
+        });
         fs.createReadStream(filePath).pipe(res);
         return;
       }
 
       sendJson(res, { error: 'Not found' }, 404);
     } catch (err) {
+      if (err instanceof HttpError) {
+        sendError(res, err.message, err.status);
+        return;
+      }
       sendError(res, err, 500);
     }
   });
@@ -255,6 +312,6 @@ export async function startInspectorHttpServer(opts: { port?: number; distDir?: 
   });
 
   const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+  actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
   return { server, port: actualPort, url: `http://127.0.0.1:${actualPort}` };
 }

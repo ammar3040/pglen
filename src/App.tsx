@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ColorTabs } from './components/ColorTabs';
+import { ChevronLeft, ChevronRight, ShieldCheck, X } from 'lucide-react';
+import { AppearanceSheet } from './components/AppearanceSheet';
 import { ConnectionModal } from './components/ConnectionModal';
+import { ConnectOnboarding } from './components/ConnectOnboarding';
 import { DataDiffGrid } from './components/DataDiffGrid';
 import { RowDiffDrawer } from './components/RowDiffDrawer';
 import { SchemaSidebar } from './components/SchemaSidebar';
 import { TimelineFeed } from './components/TimelineFeed';
 import { TopEnvBar } from './components/TopEnvBar';
 import { TrackerModal } from './components/TrackerModal';
+import { SAMPLE_DB_NAME, SAMPLE_TABLES, SAMPLE_TIMELINE, buildSampleTableRows } from './sample-preview';
 import { api } from './api/client';
 import {
   type AppearancePrefs,
@@ -83,14 +86,17 @@ export default function App() {
     useState<Record<string, string[]>>(readInitialHiddenCols);
 
   const [connections, setConnections] = useState<SafeConnectionProfile[]>([]);
+  const [connectionsLoaded, setConnectionsLoaded] = useState<boolean>(false);
   const [activeEnv, setActiveEnv] = useState<EnvId>('local');
+  const [sampleMode, setSampleMode] = useState<boolean>(false);
   const [windowMinutes, setWindowMinutes] = useState<number>(60);
   const [autoRefreshSec, setAutoRefreshSec] = useState<number>(5);
   const [trackerInstalled, setTrackerInstalled] = useState<boolean>(false);
 
   const [tables, setTables] = useState<TableSummary[]>([]);
-  const [selectedSchema, setSelectedSchema] = useState<string>('catalog');
-  const [selectedTable, setSelectedTable] = useState<string>('categories');
+  const [tablesReadyEnv, setTablesReadyEnv] = useState<EnvId | null>(null);
+  const [selectedSchema, setSelectedSchema] = useState<string>('');
+  const [selectedTable, setSelectedTable] = useState<string>('');
 
   const [activeTab, setActiveTab] = useState<ColorTab>('all');
   const [page, setPage] = useState<number>(1);
@@ -111,17 +117,24 @@ export default function App() {
 
   const [selectedRow, setSelectedRow] = useState<AnnotatedRow | null>(null);
   const [selectedColumn, setSelectedColumn] = useState<string | null>(null);
+  const [panelOpen, setPanelOpen] = useState<boolean>(() => window.innerWidth >= 1320);
+  const [panelTab, setPanelTab] = useState<'timeline' | 'row'>('timeline');
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+
+  const [showAppearance, setShowAppearance] = useState<boolean>(false);
   const [showConnections, setShowConnections] = useState<boolean>(false);
   const [showTracker, setShowTracker] = useState<boolean>(false);
 
-  // Local PC RAM cache so switching tables/tabs/pages hits Postgres zero extra times
   const rowCacheRef = useRef<Map<string, TableRowsResponse>>(new Map());
   const rowRequestRef = useRef(0);
+  const tablesRequestRef = useRef(0);
   const tablesCacheRef = useRef<Map<string, { trackerInstalled: boolean; tables: TableSummary[] }>>(
     new Map(),
   );
+  const selectedRef = useRef({ schema: selectedSchema, table: selectedTable });
+  selectedRef.current = { schema: selectedSchema, table: selectedTable };
+  const activePinnedRef = useRef<string[]>([]);
 
-  // Apply theme mode, secondary color, density, and font size on the PC only
   useEffect(() => {
     const normalized = applyAppearancePrefs(prefs);
     try {
@@ -135,12 +148,11 @@ export default function App() {
     setPrefs((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  // Persist pinned tables and hidden columns locally on PC
   useEffect(() => {
     try {
       window.localStorage.setItem(PINS_KEY, JSON.stringify(pinState));
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [pinState]);
 
@@ -148,7 +160,7 @@ export default function App() {
     try {
       window.localStorage.setItem(HIDDEN_COLS_KEY, JSON.stringify(hiddenColsByTable));
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [hiddenColsByTable]);
 
@@ -193,6 +205,7 @@ export default function App() {
     () => (pinState.shared ? pinState.sharedList : (pinState.byEnv[activeEnv] ?? [])),
     [pinState, activeEnv],
   );
+  activePinnedRef.current = activePinnedKeys;
 
   const togglePin = useCallback(
     (fullName: string) => {
@@ -257,24 +270,49 @@ export default function App() {
   const loadConnections = useCallback(async () => {
     const res = await api.getConnections();
     setConnections(res.connections);
+    setConnectionsLoaded(true);
   }, []);
 
   useEffect(() => {
-    void loadConnections();
+    void loadConnections().catch((err) => {
+      setConnectionsLoaded(true);
+      setError(err instanceof Error ? err.message : String(err));
+    });
   }, [loadConnections]);
 
+  const activeConn = connections.find((c) => c.id === activeEnv);
+  const isActiveConfigured = Boolean(activeConn?.configured);
+  // Structural guarantee: sample data can NEVER render once the active env is configured.
+  const sampleActive = connectionsLoaded && !isActiveConfigured && sampleMode;
+
+  useEffect(() => {
+    if (isActiveConfigured && sampleMode) {
+      setSampleMode(false);
+    }
+  }, [isActiveConfigured, sampleMode]);
+
   const loadTables = useCallback(async () => {
+    if (!connectionsLoaded || !isActiveConfigured) {
+      setTables([]);
+      setTableData(null);
+      setTablesReadyEnv(null);
+      setTrackerInstalled(false);
+      setError(null);
+      return;
+    }
+    const requestId = ++tablesRequestRef.current;
     const cacheKey = `${activeEnv}|${windowMinutes}`;
     const cached = tablesCacheRef.current.get(cacheKey);
     const applyResult = (res: { trackerInstalled: boolean; tables: TableSummary[] }) => {
       setTrackerInstalled(res.trackerInstalled);
       setTables(res.tables);
       if (res.tables.length > 0) {
+        const current = selectedRef.current;
         const exists = res.tables.some(
-          (t) => t.schemaName === selectedSchema && t.tableName === selectedTable,
+          (t) => t.schemaName === current.schema && t.tableName === current.table,
         );
         if (!exists) {
-          const pinnedMatch = activePinnedKeys
+          const pinnedMatch = activePinnedRef.current
             .map((key) => res.tables.find((t) => t.fullName === key))
             .find((t): t is TableSummary => Boolean(t));
           const preferred =
@@ -285,7 +323,12 @@ export default function App() {
           setSelectedSchema(preferred.schemaName);
           setSelectedTable(preferred.tableName);
         }
+      } else {
+        setSelectedSchema('');
+        setSelectedTable('');
+        setTableData(null);
       }
+      setTablesReadyEnv(activeEnv);
     };
 
     if (cached) {
@@ -297,22 +340,31 @@ export default function App() {
     try {
       setError(null);
       const res = await api.listTables(activeEnv, windowMinutes);
+      if (requestId !== tablesRequestRef.current) return;
       tablesCacheRef.current.set(cacheKey, res);
       applyResult(res);
     } catch (err) {
+      if (requestId !== tablesRequestRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
       setTables([]);
       setTableData(null);
+      setTablesReadyEnv(null);
     }
-  }, [activeEnv, windowMinutes, selectedSchema, selectedTable, activePinnedKeys]);
+  }, [activeEnv, windowMinutes, connectionsLoaded, isActiveConfigured]);
 
   useEffect(() => {
     void loadTables();
-  }, [activeEnv, windowMinutes, refreshToken]);
+    return () => {
+      tablesRequestRef.current++;
+    };
+  }, [loadTables, refreshToken]);
 
   const loadRows = useCallback(async () => {
     const requestId = ++rowRequestRef.current;
-    if (!selectedSchema || !selectedTable || activeTab === 'timeline') return;
+    if (!connectionsLoaded || !isActiveConfigured || tablesReadyEnv !== activeEnv || !selectedSchema || !selectedTable || activeTab === 'timeline') {
+      if (!isActiveConfigured || tablesReadyEnv !== activeEnv) setLoading(false);
+      return;
+    }
     const cacheKey = [
       activeEnv,
       selectedSchema,
@@ -355,7 +407,6 @@ export default function App() {
         ignoreTs,
       });
       if (requestId !== rowRequestRef.current) return;
-      // Simple bounded LRU-style eviction on PC RAM cache
       if (rowCacheRef.current.size >= MAX_CACHE_ENTRIES) {
         const oldestKey = rowCacheRef.current.keys().next().value;
         if (oldestKey) rowCacheRef.current.delete(oldestKey);
@@ -363,8 +414,9 @@ export default function App() {
       rowCacheRef.current.set(cacheKey, res);
       setCacheCount(rowCacheRef.current.size);
       setTableData(res);
-      setSelectedRow((previous) => previous
-        ? res.rows.find((row) => row.pkText === previous.pkText) ?? null : null);
+      setSelectedRow((previous) =>
+        previous ? res.rows.find((row) => row.pkText === previous.pkText) ?? null : null,
+      );
       setTrackerInstalled(res.trackerInstalled);
     } catch (err) {
       if (requestId !== rowRequestRef.current) return;
@@ -375,6 +427,9 @@ export default function App() {
     }
   }, [
     activeEnv,
+    connectionsLoaded,
+    isActiveConfigured,
+    tablesReadyEnv,
     selectedSchema,
     selectedTable,
     windowMinutes,
@@ -389,35 +444,60 @@ export default function App() {
 
   useEffect(() => {
     void loadRows();
-    return () => { rowRequestRef.current++; };
+    return () => {
+      rowRequestRef.current++;
+    };
   }, [loadRows, refreshToken]);
 
   useEffect(() => {
-    if (!autoRefreshSec) return;
+    if (!autoRefreshSec || !isActiveConfigured) return;
     const id = setInterval(() => {
+      if (document.hidden) return;
       clearPcCache(activeEnv);
       setRefreshToken((n) => n + 1);
     }, autoRefreshSec * 1000);
     return () => clearInterval(id);
-  }, [autoRefreshSec, clearPcCache, activeEnv]);
+  }, [autoRefreshSec, clearPcCache, activeEnv, isActiveConfigured]);
 
-  const activeConn = connections.find((c) => c.id === activeEnv);
-  const currentFullName = tableData
-    ? `${tableData.schemaName}.${tableData.tableName}`
-    : `${selectedSchema}.${selectedTable}`;
+  const envTier = activeConn?.tier === 'live' ? 'live' : activeConn?.tier === 'staging' ? 'staging' : 'local';
+  const effectiveTables = sampleActive ? SAMPLE_TABLES : tables;
+  const effectiveSchema = sampleActive ? (selectedSchema || 'public') : selectedSchema;
+  const effectiveTable = sampleActive ? (selectedTable || 'users') : selectedTable;
+  const effectiveTableData = sampleActive
+    ? buildSampleTableRows(effectiveSchema, effectiveTable, activeTab === 'timeline' ? 'all' : activeTab)
+    : tableData;
+  const effectiveDbName = sampleActive ? SAMPLE_DB_NAME : (activeConn?.database ?? '');
+  const currentFullName = effectiveTableData
+    ? `${effectiveTableData.schemaName}.${effectiveTableData.tableName}`
+    : `${effectiveSchema}.${effectiveTable}`;
   const isCurrentPinned = activePinnedKeys.includes(currentFullName);
   const currentHiddenCols = hiddenColsByTable[currentFullName] ?? [];
 
+  const totalRows = effectiveTableData?.totalRows ?? 0;
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const rangeFrom = totalRows ? (page - 1) * pageSize + 1 : 0;
+  const rangeTo = Math.min(page * pageSize, totalRows);
+
+  const showOnboarding = connectionsLoaded && !isActiveConfigured && !sampleActive;
+
   return (
-    <div className="shell">
+    <div className="app" data-env={envTier} data-wrap={prefs.wrapCells ? 'on' : 'off'}>
       <TopEnvBar
         connections={connections}
         activeEnv={activeEnv}
+        sampleActive={sampleActive}
         onSelectEnv={(env) => {
+          if (env === activeEnv) return;
           setActiveEnv(env);
+          setSampleMode(false);
+          setTablesReadyEnv(null);
+          setTables([]);
+          setTableData(null);
+          setServedFromCache(false);
           setPage(1);
           setSortCol(undefined);
           setSelectedRow(null);
+          setSelectedColumn(null);
           setLocalSearch('');
           setDbSearch('');
         }}
@@ -428,72 +508,186 @@ export default function App() {
         }}
         autoRefreshSec={autoRefreshSec}
         onChangeAutoRefresh={setAutoRefreshSec}
-        onRefresh={handleManualRefresh}
-        loading={loading}
-        trackerInstalled={trackerInstalled}
+        trackerInstalled={sampleActive ? true : trackerInstalled}
         prefs={prefs}
-        onUpdatePrefs={updatePrefs}
-        cacheCount={cacheCount}
-        onClearCache={() => clearPcCache()}
+        onToggleTheme={() => updatePrefs({ mode: prefs.mode === 'dark' ? 'light' : 'dark' })}
+        panelOpen={panelOpen}
+        onTogglePanel={() => setPanelOpen((v) => !v)}
+        onOpenAppearance={() => setShowAppearance(true)}
         onOpenConnections={() => setShowConnections(true)}
         onOpenTracker={() => setShowTracker(true)}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        sidebarOpen={sidebarOpen}
       />
 
-      <div className="workspace">
-        <SchemaSidebar
+      <SchemaSidebar
+        activeEnv={activeEnv}
+        envLabel={sampleActive ? 'Sample preview' : (activeConn?.label ?? activeEnv)}
+        tables={effectiveTables}
+        selectedSchema={effectiveSchema}
+        selectedTable={effectiveTable}
+        onSelectTable={(s, t) => {
+          setSelectedSchema(s);
+          setSelectedTable(t);
+          setPage(1);
+          setSortCol(undefined);
+          setLocalSearch('');
+          setDbSearch('');
+          setSelectedRow(null);
+          setSelectedColumn(null);
+          setSidebarOpen(false);
+          if (activeTab === 'timeline') setActiveTab('all');
+        }}
+        pinnedKeys={activePinnedKeys}
+        pinScopeShared={pinState.shared}
+        onTogglePinScope={togglePinScope}
+        onTogglePin={togglePin}
+        onReorderPins={reorderPins}
+        open={sidebarOpen}
+      />
+
+      {showOnboarding ? (
+        <ConnectOnboarding
+          connections={connections}
           activeEnv={activeEnv}
-          tables={tables}
-          selectedSchema={selectedSchema}
-          selectedTable={selectedTable}
-          onSelectTable={(s, t) => {
-            setSelectedSchema(s);
-            setSelectedTable(t);
-            setPage(1);
-            setSortCol(undefined);
-            setLocalSearch('');
-            setDbSearch('');
-            if (activeTab === 'timeline') setActiveTab('all');
+          onSelectAndConfigure={(envId) => {
+            setActiveEnv(envId);
+            setShowConnections(true);
           }}
-          pinnedKeys={activePinnedKeys}
-          pinScopeShared={pinState.shared}
-          onTogglePinScope={togglePinScope}
-          onTogglePin={togglePin}
-          onReorderPins={reorderPins}
+          onEnterSamplePreview={() => {
+            setSampleMode(true);
+            setSelectedSchema('public');
+            setSelectedTable('users');
+            setActiveTab('all');
+            setSelectedRow(null);
+          }}
         />
-
-        <main className="main">
-          <ColorTabs
-            activeTab={activeTab}
-            onChangeTab={(t) => {
-              setActiveTab(t);
-              setPage(1);
-            }}
-            counts={
-              tableData?.counts ?? {
-                all: 0,
-                newRows: 0,
-                manualUpdates: 0,
-                mysqlSync: 0,
-                appWrites: 0,
-                deleted: 0,
-              }
+      ) : (
+        <DataDiffGrid
+          dbName={effectiveDbName}
+          data={effectiveTableData}
+          loading={sampleActive ? false : loading}
+          error={sampleActive ? null : error}
+          sampleBanner={
+            sampleActive
+              ? `Sample preview only — ${activeConn?.label ?? activeEnv} is not connected. Once connected, only real PostgreSQL data is displayed.`
+              : null
+          }
+          onExitSample={sampleActive ? () => setSampleMode(false) : undefined}
+          onConfigureConnection={() => setShowConnections(true)}
+          activeTab={activeTab === 'timeline' ? 'all' : activeTab}
+          onChangeTab={(t) => {
+            setActiveTab(t);
+            setPage(1);
+          }}
+          onRefresh={() => {
+            if (sampleActive) {
+              setSampleMode(false);
+              return;
             }
-          />
+            handleManualRefresh();
+          }}
+          isPinned={isCurrentPinned}
+          onTogglePin={() => togglePin(currentFullName)}
+          onAttachTrigger={sampleActive ? undefined : handleAttachCurrentTable}
+          attachingTrigger={attachingTrigger}
+          wrapCells={prefs.wrapCells}
+          onToggleWrap={() => updatePrefs({ wrapCells: !prefs.wrapCells })}
+          localSearch={localSearch}
+          onLocalSearchChange={setLocalSearch}
+          dbSearch={dbSearch}
+          onCommitDbSearch={(q) => {
+            setDbSearch(q);
+            setPage(1);
+          }}
+          hiddenCols={currentHiddenCols}
+          onChangeHiddenCols={(next) =>
+            setHiddenColsByTable((prev) => {
+              if (next.length === 0) {
+                const copy = { ...prev };
+                delete copy[currentFullName];
+                return copy;
+              }
+              return { ...prev, [currentFullName]: next };
+            })
+          }
+          sortCol={sortCol}
+          sortDir={sortDir}
+          onSort={(col) => {
+            if (sortCol === col) {
+              if (sortDir === 'asc') setSortDir('desc');
+              else setSortCol(undefined);
+            } else {
+              setSortCol(col);
+              setSortDir('asc');
+            }
+            setPage(1);
+          }}
+          onClearSort={() => {
+            setSortCol(undefined);
+            setPage(1);
+          }}
+          ignoreTs={ignoreTs}
+          onToggleIgnoreTs={setIgnoreTs}
+          selectedRowPk={selectedRow?.pkText ?? null}
+          onSelectRow={(row) => {
+            setSelectedColumn(null);
+            setSelectedRow(row);
+            setPanelTab('row');
+            setPanelOpen(true);
+          }}
+          onSelectCell={(row, column) => {
+            setSelectedColumn(column);
+            setSelectedRow(row);
+            setPanelTab('row');
+            setPanelOpen(true);
+          }}
+          page={page}
+        />
+      )}
 
-          {error && (
-            <div className="error-banner" role="alert">
-              <span>{error}</span>
-              <button type="button" className="btn" onClick={() => setShowConnections(true)}>
-                Configure {activeConn?.label ?? activeEnv}
-              </button>
-            </div>
-          )}
+      <aside
+        className="panel"
+        hidden={!panelOpen}
+        aria-label="Recent changes and row details"
+      >
+        <div className="panel-head">
+          <div className="tabs" role="group" aria-label="Panel view">
+            <button
+              type="button"
+              aria-pressed={panelTab === 'timeline'}
+              onClick={() => setPanelTab('timeline')}
+            >
+              Timeline
+            </button>
+            <button
+              type="button"
+              aria-pressed={panelTab === 'row'}
+              onClick={() => setPanelTab('row')}
+            >
+              Row
+            </button>
+          </div>
+          <div className="spacer" />
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close panel"
+            onClick={() => setPanelOpen(false)}
+          >
+            <X size={15} />
+          </button>
+        </div>
 
-          {activeTab === 'timeline' ? (
+        <div className="panel-body">
+          {panelTab === 'timeline' ? (
             <TimelineFeed
               envId={activeEnv}
+              envLabel={sampleActive ? 'Sample preview' : (activeConn?.label ?? activeEnv)}
               windowMinutes={windowMinutes}
               refreshToken={refreshToken}
+              enabled={isActiveConfigured}
+              sampleEvents={sampleActive ? SAMPLE_TIMELINE : undefined}
               onJumpToTable={(s, t) => {
                 setSelectedSchema(s);
                 setSelectedTable(t);
@@ -501,71 +695,92 @@ export default function App() {
                 setPage(1);
               }}
             />
-          ) : (
-            <DataDiffGrid
-              data={tableData}
-              loading={loading}
-              fromCache={servedFromCache}
-              isPinned={isCurrentPinned}
-              onTogglePin={() => togglePin(currentFullName)}
-              onAttachTrigger={handleAttachCurrentTable}
-              attachingTrigger={attachingTrigger}
-              wrapCells={prefs.wrapCells}
-              monoValues={prefs.monoValues}
-              localSearch={localSearch}
-              onLocalSearchChange={setLocalSearch}
-              dbSearch={dbSearch}
-              onCommitDbSearch={(q) => {
-                setDbSearch(q);
-                setPage(1);
-              }}
-              hiddenCols={currentHiddenCols}
-              onChangeHiddenCols={(next) =>
-                setHiddenColsByTable((prev) => {
-                  if (next.length === 0) {
-                    const copy = { ...prev };
-                    delete copy[currentFullName];
-                    return copy;
-                  }
-                  return { ...prev, [currentFullName]: next };
-                })
-              }
-              sortCol={sortCol}
-              sortDir={sortDir}
-              onSort={(col) => {
-                if (sortCol === col) {
-                  setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
-                } else {
-                  setSortCol(col);
-                  setSortDir('desc');
-                }
-                setPage(1);
-              }}
-              ignoreTs={ignoreTs}
-              onToggleIgnoreTs={setIgnoreTs}
-              page={page}
-              pageSize={pageSize}
-              onPageChange={setPage}
-              onPageSizeChange={(s) => {
-                setPageSize(s);
-                setPage(1);
-              }}
-              onSelectRow={(row) => { setSelectedColumn(null); setSelectedRow(row); }}
-              onSelectCell={(row, column) => { setSelectedColumn(column); setSelectedRow(row); }}
+          ) : selectedRow && effectiveTableData ? (
+            <RowDiffDrawer
+              envId={activeEnv}
+              schemaName={effectiveTableData.schemaName}
+              tableName={effectiveTableData.tableName}
+              columns={effectiveTableData.columns}
+              row={selectedRow}
+              selectedColumn={selectedColumn}
+              sampleEvents={sampleActive ? SAMPLE_TIMELINE : undefined}
             />
+          ) : (
+            <p className="empty-note">
+              Select a row or highlighted cell in the table to see every field and its change history.
+            </p>
           )}
-        </main>
-      </div>
+        </div>
+      </aside>
 
-      {selectedRow && tableData && (
-        <RowDiffDrawer
-          envId={activeEnv}
-          schemaName={tableData.schemaName}
-          tableName={tableData.tableName}
-          columns={tableData.columns}
-          row={selectedRow}
-          selectedColumn={selectedColumn}
-          onClose={() => setSelectedRow(null)}
+      <footer className="statusbar">
+        <div className="pager">
+          <button
+            type="button"
+            disabled={page <= 1}
+            aria-label="Previous page"
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            <ChevronLeft size={14} />
+          </button>
+          <span>
+            Page <b>{page}</b> of {totalPages.toLocaleString()}
+          </span>
+          <button
+            type="button"
+            disabled={page >= totalPages}
+            aria-label="Next page"
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          >
+            <ChevronRight size={14} />
+          </button>
+        </div>
+
+        <span>
+          Rows <b>{rangeFrom.toLocaleString()}–{rangeTo.toLocaleString()}</b> of{' '}
+          {tableData?.isEstimatedCount ? `~${totalRows.toLocaleString()}` : totalRows.toLocaleString()}
+        </span>
+
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="sr">Rows per page</span>
+          <select
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+          >
+            <option value={25}>25</option>
+            <option value={50}>50</option>
+            <option value={100}>100</option>
+            <option value={200}>200</option>
+          </select>
+          <span>per page</span>
+        </label>
+
+        <span className="spacer" />
+
+        <span className={`cache ${servedFromCache ? '' : 'fetch'}`}>
+          <i />
+          {servedFromCache ? 'Shown from memory · 0 ms' : loading ? 'Fetching…' : 'Live'} ·{' '}
+          {Math.min(cacheCount, MAX_CACHE_ENTRIES)}/{MAX_CACHE_ENTRIES} pages kept
+        </span>
+
+        <span className="local">
+          <ShieldCheck size={13} className="s-ic" />
+          Settings and cache stay on this computer
+        </span>
+      </footer>
+
+      {sidebarOpen && <div className="scrim on" onClick={() => setSidebarOpen(false)} />}
+
+      {showAppearance && (
+        <AppearanceSheet
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          cacheCount={cacheCount}
+          onClearCache={() => clearPcCache()}
+          onClose={() => setShowAppearance(false)}
         />
       )}
 
@@ -574,6 +789,7 @@ export default function App() {
           connections={connections}
           initialEnvId={activeEnv}
           onSaved={() => {
+            setSampleMode(false);
             clearPcCache();
             void loadConnections();
             setRefreshToken((n) => n + 1);

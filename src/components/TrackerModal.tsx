@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, Play, ShieldCheck, X } from 'lucide-react';
+import { Copy, Play, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { EnvId, TrackerStatus } from '../../server/types';
 
@@ -20,13 +20,17 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
   const [manualRegex, setManualRegex] = useState('');
   const [loading, setLoading] = useState(true);
   const [installing, setInstalling] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const load = () => {
+  useEffect(() => {
+    let alive = true;
     setLoading(true);
+    setNotice(null);
     api
       .getTrackerStatus(envId)
       .then((res) => {
+        if (!alive) return;
         setStatus(res.status);
         setInstallSql(res.installSql);
         if (res.status.settings) {
@@ -37,12 +41,16 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
           setManualRegex(res.status.settings.manualAppRegex);
         }
       })
-      .catch((err) => setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) }))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    load();
+      .catch((err) => {
+        if (!alive) return;
+        setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, [envId]);
 
   useEffect(() => {
@@ -75,67 +83,94 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
   };
 
   const handleSaveRules = async () => {
+    if (!mysqlRegex.trim() || !appRegex.trim() || !manualRegex.trim()) {
+      setNotice({ ok: false, text: 'Source detection regex fields cannot be empty.' });
+      return;
+    }
+    setSavingRules(true);
+    setNotice(null);
     try {
-      const roles = mysqlRoles
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
       const res = await api.updateTrackerSettings({
         envId,
-        mysqlSyncRoles: roles,
+        mysqlSyncRoles: mysqlRoles
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
         mysqlSyncAppRegex: mysqlRegex.trim(),
-        appRoles: appRoles.split(',').map((role) => role.trim()).filter(Boolean),
+        appRoles: appRoles
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
         appNameRegex: appRegex.trim(),
         manualAppRegex: manualRegex.trim(),
       });
       setStatus(res.status);
-      setNotice({ ok: true, text: 'Updated source detection rules. Rules apply to future changes; unmatched sources remain Unknown.' });
+      setNotice({
+        ok: true,
+        text: 'Updated source detection rules. Rules apply to future changes; unmatched sources remain Unknown.',
+      });
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSavingRules(false);
     }
   };
 
   return (
-    <div className="overlay overlay-center" onClick={onClose}>
+    <div className="overlay" onClick={onClose}>
       <div
-        className="modal"
+        className="dialog-card"
         role="dialog"
         aria-modal="true"
-        aria-label={`Change tracker setup for ${envLabel}`}
+        aria-labelledby="trackerHeading"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="panel-head">
-          <div className="panel-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <ShieldCheck size={16} color="var(--diff-added-bar)" />
-            <span>Change Tracker · {envLabel}</span>
+        <div className="d-head">
+          <div>
+            <span className="brace">
+              {`{ Change Tracker · ${envLabel} `}
+              <i>{'}_'}</i>
+            </span>
+            <h2 id="trackerHeading">Track row &amp; cell diffs</h2>
+            <p>
+              History stays inside your own database&apos;s <code>jd_inspector</code> schema. Nothing leaves your computer.
+            </p>
           </div>
-          <button type="button" className="btn btn-quiet btn-icon" onClick={onClose} aria-label="Close tracker dialog">
-            <X size={15} />
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close tracker dialog">
+            <X size={16} />
           </button>
         </div>
 
-        <div className="panel-body">
+        <div className="d-body">
           {loading ? (
-            <div className="muted">Checking tracker status…</div>
+            <p className="muted">Checking tracker status…</p>
           ) : (
             <>
-              <div className="card">
-                <div className="card-header" style={{ flexWrap: 'wrap', marginBottom: 0 }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span>Status</span>
-                      <span className={`status-chip ${status?.installed ? 'chip-new_row' : 'chip-manual_edit'}`}>
-                        {status?.installed ? 'Installed & recording' : 'Not installed'}
-                      </span>
-                    </div>
-                    <div className="muted" style={{ fontSize: 12, fontWeight: 400, marginTop: 6 }}>
-                      Triggers attached: <strong className="mono">{status?.attachedTables ?? 0}</strong> /{' '}
-                      <strong className="mono">{status?.totalDomainTables ?? 0}</strong> tables · Recorded events:{' '}
-                      <strong className="mono">{status?.totalEvents ?? 0}</strong>
-                    </div>
-                  </div>
+              <div className="env-card active">
+                <div className="top" style={{ flexWrap: 'wrap' }}>
+                  <i className={`dot ${status?.installed ? 'local' : 'staging'}`} />
+                  <span>{status?.installed ? 'Installed & recording' : 'Not installed'}</span>
+                  <span className="tag">
+                    {status?.attachedTables ?? 0} / {status?.totalDomainTables ?? 0} tables
+                  </span>
+                </div>
+                <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+                  Recorded events: <strong className="mono">{status?.totalEvents ?? 0}</strong>
+                </p>
 
-                  <button type="button" className="btn btn-primary" onClick={handleInstall} disabled={installing}>
+                {notice && (
+                  <div className={`alert-note ${notice.ok ? 'alert-ok' : 'alert-err'}`}>
+                    {notice.text}
+                  </div>
+                )}
+
+                <div style={{ marginTop: 12 }}>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={handleInstall}
+                    disabled={installing}
+                  >
                     <Play size={13} />
                     <span>
                       {installing
@@ -146,76 +181,109 @@ export function TrackerModal({ envId, envLabel, onInstalled, onClose }: Props) {
                     </span>
                   </button>
                 </div>
-
-                {notice && (
-                  <div className={`alert-note ${notice.ok ? 'alert-ok' : 'alert-err'}`}>
-                    {notice.text}
-                  </div>
-                )}
               </div>
 
               {status?.installed && (
-                <div className="card">
-                  <div className="card-header">MySQL → Postgres Sync Detection Rules</div>
-                  <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
-                    Specify which DB usernames or `application_name` values belong to your MySQL → Postgres sync job (verdigris{' '}
-                    <strong>⇄ Sync</strong>) versus manual pgAdmin/psql edits (ochre <strong>✎ Manual</strong>).
+                <div className="env-card">
+                  <div className="top" style={{ marginBottom: 10 }}>
+                    <span>Source detection rules</span>
                   </div>
-                  <div style={{ display: 'grid', gap: 8 }}>
+                  <div className="form-grid">
                     <label className="form-label">
                       <span>MySQL Sync DB Roles (comma-separated)</span>
                       <input
-                        className="text-input mono"
+                        className="field-input mono"
                         value={mysqlRoles}
                         onChange={(e) => setMysqlRoles(e.target.value)}
                       />
                     </label>
                     <label className="form-label">
-                      <span>MySQL Sync `application_name` Regex</span>
+                      <span>
+                        MySQL Sync <code>application_name</code> regex
+                      </span>
                       <input
-                        className="text-input mono"
+                        className="field-input mono"
                         value={mysqlRegex}
                         onChange={(e) => setMysqlRegex(e.target.value)}
                       />
                     </label>
+                    <label className="form-label">
+                      <span>API / worker database roles (comma-separated)</span>
+                      <input
+                        className="field-input mono"
+                        value={appRoles}
+                        onChange={(e) => setAppRoles(e.target.value)}
+                      />
+                    </label>
+                    <label className="form-label">
+                      <span>
+                        API / webhook <code>application_name</code> regex
+                      </span>
+                      <input
+                        className="field-input mono"
+                        value={appRegex}
+                        onChange={(e) => setAppRegex(e.target.value)}
+                      />
+                    </label>
+                    <label className="form-label">
+                      <span>
+                        Manual SQL <code>application_name</code> regex
+                      </span>
+                      <input
+                        className="field-input mono"
+                        value={manualRegex}
+                        onChange={(e) => setManualRegex(e.target.value)}
+                      />
+                    </label>
                   </div>
-                  <button type="button" className="btn" style={{ marginTop: 10 }} onClick={handleSaveRules}>
-                    Save detection rules
-                  </button>
-                  <div className="form-grid" style={{ marginTop: 12 }}>
-                    <label className="form-label"><span>API / worker database roles (comma separated)</span>
-                      <input className="text-input mono" value={appRoles} onChange={(e) => setAppRoles(e.target.value)} />
-                    </label>
-                    <label className="form-label"><span>API / webhook application_name regex</span>
-                      <input className="text-input mono" value={appRegex} onChange={(e) => setAppRegex(e.target.value)} />
-                    </label>
-                    <label className="form-label"><span>Manual SQL application_name regex</span>
-                      <input className="text-input mono" value={manualRegex} onChange={(e) => setManualRegex(e.target.value)} />
-                    </label>
+                  <div style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={handleSaveRules}
+                      disabled={savingRules}
+                    >
+                      {savingRules ? 'Saving…' : 'Save detection rules'}
+                    </button>
                   </div>
-                  <p className="muted">Source labels use connection metadata and rules, not proof of who changed a value.
-                    An API can explicitly set SET LOCAL jd.change_source = 'app_write' inside its write transaction.</p>
+                  <p className="muted" style={{ fontSize: 11.5, marginTop: 10, lineHeight: 1.5 }}>
+                    Source labels use connection metadata and rules. An API can explicitly set{' '}
+                    <code>SET LOCAL jd.change_source = &apos;app_write&apos;</code> inside its write transaction.
+                  </p>
                 </div>
               )}
 
-              <div className="card">
-                <div className="card-header" style={{ flexWrap: 'wrap' }}>
-                  <span>SQL Installer (`sql/001_jd_inspector_install.sql`)</span>
+              <div className="env-card">
+                <div className="top" style={{ marginBottom: 10 }}>
+                  <span>
+                    SQL Installer (<code>sql/001_jd_inspector_install.sql</code>)
+                  </span>
                   <button
                     type="button"
-                    className="btn"
+                    className="btn sm"
+                    style={{ marginLeft: 'auto' }}
                     onClick={() => {
-                      void navigator.clipboard.writeText(installSql);
-                      setNotice({ ok: true, text: 'Copied install SQL to clipboard.' });
+                      void navigator.clipboard
+                        .writeText(installSql)
+                        .then(() => setNotice({ ok: true, text: 'Copied install SQL to clipboard.' }))
+                        .catch(() =>
+                          setNotice({ ok: false, text: 'Could not access clipboard. Select and copy the SQL below.' }),
+                        );
                     }}
                   >
-                    <Copy size={12} /> Copy SQL for DBA
+                    <Copy size={12} /> Copy SQL
                   </button>
                 </div>
                 <pre className="code-block">{installSql}</pre>
               </div>
             </>
           )}
+        </div>
+
+        <div className="d-foot">
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Close
+          </button>
         </div>
       </div>
     </div>

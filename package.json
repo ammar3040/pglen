@@ -1,6 +1,6 @@
 {
   "name": "jd-db-inspector",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "main": "dist-electron/electron/main.js",
@@ -44,7 +44,8 @@
     "mac": {
       "target": ["dmg", "zip"],
       "category": "public.app-category.developer-tools",
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "icon": "electron/icon.png"
     },
     "linux": {
       "target": ["AppImage", "deb"],
@@ -68,6 +69,10 @@
       {
         "from": "electron/icon.ico",
         "to": "electron/icon.ico"
+      },
+      {
+        "from": "electron/icon.png",
+        "to": "electron/icon.png"
       }
     ],
     "win": {

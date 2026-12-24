@@ -1,28 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ChevronLeft,
-  ChevronRight,
   Columns3,
-  HardDrive,
-  KeyRound,
+  Pin,
+  RefreshCw,
   Search,
-  Star,
+  WrapText,
   X,
+  Zap,
 } from 'lucide-react';
-import type { AnnotatedRow, TableRowsResponse } from '../../server/types';
+import type { AnnotatedRow, ColorTab, TableRowsResponse } from '../../server/types';
 
 interface Props {
+  dbName: string;
   data: TableRowsResponse | null;
   loading: boolean;
-  fromCache: boolean;
+  error: string | null;
+  sampleBanner?: string | null;
+  onExitSample?: () => void;
+  onConfigureConnection: () => void;
+  activeTab: ColorTab;
+  onChangeTab: (tab: ColorTab) => void;
+  onRefresh: () => void;
   isPinned: boolean;
   onTogglePin: () => void;
   onAttachTrigger?: () => void;
   attachingTrigger?: boolean;
   wrapCells: boolean;
-  monoValues: boolean;
+  onToggleWrap: () => void;
   localSearch: string;
   onLocalSearchChange: (v: string) => void;
   dbSearch: string;
@@ -32,15 +36,16 @@ interface Props {
   sortCol?: string;
   sortDir: 'asc' | 'desc';
   onSort: (col: string) => void;
+  onClearSort: () => void;
   ignoreTs: boolean;
   onToggleIgnoreTs: (v: boolean) => void;
-  page: number;
-  pageSize: number;
-  onPageChange: (p: number) => void;
-  onPageSizeChange: (size: number) => void;
+  selectedRowPk: string | null;
   onSelectRow: (row: AnnotatedRow) => void;
   onSelectCell: (row: AnnotatedRow, column: string) => void;
+  page: number;
 }
+
+const NUMERIC_RE = /^(int|smallint|bigint|numeric|decimal|double|real|float|serial|bigserial)/i;
 
 function formatCellValue(v: unknown, dataType?: string): {
   text: string;
@@ -63,7 +68,7 @@ function formatCellValue(v: unknown, dataType?: string): {
     if (dt.includes('timestamp') || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) {
       const parsed = Date.parse(v);
       if (!Number.isNaN(parsed)) {
-        const pretty = new Date(parsed).toLocaleString('en-IN', {
+        const pretty = new Date(parsed).toLocaleString(undefined, {
           day: '2-digit',
           month: 'short',
           year: 'numeric',
@@ -89,76 +94,43 @@ function formatCellValue(v: unknown, dataType?: string): {
   return { text: s, kind: 'value', rawText: s };
 }
 
-function isMonoColumn(dataType: string, isPk: boolean): boolean {
-  if (isPk) return true;
-  const dt = dataType.toLowerCase();
-  return (
-    dt.includes('int') ||
-    dt.includes('numeric') ||
-    dt.includes('decimal') ||
-    dt.includes('double') ||
-    dt.includes('real') ||
-    dt.includes('uuid') ||
-    dt.includes('json') ||
-    dt.includes('bytea') ||
-    dt.includes('inet') ||
-    dt.includes('cidr') ||
-    dt.includes('timestamp') ||
-    dt === 'date'
-  );
+function rowMarker(row: AnnotatedRow): { cls: string; glyph: string; label: string } | null {
+  if (row.rowHighlight === 'deleted') return { cls: 'r-d', glyph: '−', label: 'Deleted' };
+  if (row.rowHighlight === 'mysql_new_row') return { cls: 'r-s', glyph: '⇄', label: 'New · Sync' };
+  if (row.rowHighlight === 'new_row') return { cls: 'r-a', glyph: '+', label: 'Added' };
+  if (row.changedCellCount > 0) {
+    if (row.rowSourceKind === 'mysql_sync') return { cls: 'r-s', glyph: '⇄', label: 'Sync edit' };
+    if (row.rowSourceKind === 'app_write') return { cls: 'r-api', glyph: '◆', label: 'API edit' };
+    return { cls: 'r-m', glyph: '~', label: 'Modified' };
+  }
+  return null;
 }
 
-function rowChip(row: AnnotatedRow) {
-  if (row.rowHighlight === 'deleted') {
-    return <span className="status-chip chip-deleted">− Deleted</span>;
-  }
-  if (row.rowHighlight === 'mysql_new_row') {
-    return <span className="status-chip chip-mysql_sync">⇄ New · Sync</span>;
-  }
-  if (row.rowHighlight === 'new_row') {
-    return (
-      <span className="status-chip chip-new_row">
-        {row.rowSourceKind === 'timestamp_fallback' ? '+ New (ts)' : '+ New row'}
-      </span>
-    );
-  }
-  if (row.changedCellCount > 0) {
-    const src = row.rowSourceKind;
-    const cls =
-      src === 'mysql_sync'
-        ? 'chip-mysql_sync'
-        : src === 'manual_edit'
-          ? 'chip-manual_edit'
-          : src === 'app_write'
-            ? 'chip-app_write'
-            : 'chip-unknown';
-    const label =
-      src === 'mysql_sync'
-        ? '⇄ Sync'
-        : src === 'manual_edit'
-          ? '✎ Manual'
-          : src === 'app_write'
-            ? '◆ API'
-            : src === 'unknown' ? 'Unknown source' : 'Timestamp only';
-    return (
-      <span className={`status-chip ${cls}`}>
-        {label} ({row.changedCellCount})
-      </span>
-    );
-  }
-  return <span className="unchanged-label">unchanged</span>;
+function cellDiffClass(sourceKind: string): string {
+  if (sourceKind === 'mysql_sync') return 'c-sync';
+  if (sourceKind === 'app_write') return 'c-api';
+  if (sourceKind === 'timestamp_fallback') return 'c-ts';
+  if (sourceKind === 'unknown') return 'c-unknown';
+  return 'c-m';
 }
 
 export function DataDiffGrid({
+  dbName,
   data,
   loading,
-  fromCache,
+  error,
+  sampleBanner,
+  onExitSample,
+  onConfigureConnection,
+  activeTab,
+  onChangeTab,
+  onRefresh,
   isPinned,
   onTogglePin,
   onAttachTrigger,
   attachingTrigger,
   wrapCells,
-  monoValues,
+  onToggleWrap,
   localSearch,
   onLocalSearchChange,
   dbSearch,
@@ -168,14 +140,13 @@ export function DataDiffGrid({
   sortCol,
   sortDir,
   onSort,
+  onClearSort,
   ignoreTs,
   onToggleIgnoreTs,
-  page,
-  pageSize,
-  onPageChange,
-  onPageSizeChange,
+  selectedRowPk,
   onSelectRow,
   onSelectCell,
+  page,
 }: Props) {
   const [showColsMenu, setShowColsMenu] = useState(false);
   const [colFilter, setColFilter] = useState('');
@@ -204,7 +175,6 @@ export function DataDiffGrid({
   const visibleColumns = useMemo(() => {
     if (!data) return [];
     const filtered = data.columns.filter((c) => !hiddenSet.has(c.name));
-    // Always keep at least 1 column visible
     return filtered.length > 0 ? filtered : data.columns.slice(0, 1);
   }, [data, hiddenSet]);
 
@@ -217,7 +187,6 @@ export function DataDiffGrid({
     );
   }, [data, colFilter]);
 
-  // Instant PC-side row filter across ALL columns (zero DB load while typing!)
   const displayedRows = useMemo(() => {
     if (!data) return [];
     const q = localSearch.trim().toLowerCase();
@@ -234,435 +203,516 @@ export function DataDiffGrid({
 
   if (!data) {
     return (
-      <div className="empty-state" style={{ flex: 1 }}>
-        <div className="empty-state-title">Select a table to inspect</div>
-        <div style={{ fontSize: 12 }}>
-          Choose a table from the sidebar or star your frequent tables to pin them at the top.
+      <main className="main">
+        {sampleBanner && (
+        <div className="banner" role="status">
+          <Zap size={16} className="b-ic" />
+          <p>{sampleBanner}</p>
+          <button type="button" className="btn primary sm" onClick={onConfigureConnection}>
+            Connect database
+          </button>
+          {onExitSample && (
+            <button type="button" className="btn sm" onClick={onExitSample}>
+              Exit preview
+            </button>
+          )}
         </div>
-      </div>
+      )}
+
+      {error && (
+          <div className="banner error" role="alert">
+            <Zap size={16} className="b-ic" />
+            <p>{error}</p>
+            <button type="button" className="btn primary sm" onClick={onConfigureConnection}>
+              Configure connection
+            </button>
+          </div>
+        )}
+        <div className="no-rows" style={{ margin: 'auto' }}>
+          <h3>{loading ? 'Loading table…' : 'Select a table to inspect'}</h3>
+          <p>
+            {loading
+              ? 'Reading schema and rows in read-only mode.'
+              : 'Choose a table from the sidebar, or open Connections to configure Local, Staging, or Live.'}
+          </p>
+        </div>
+      </main>
     );
   }
 
-  const totalPages = Math.max(1, Math.ceil(data.totalRows / pageSize));
-  const tableCls = `diff-table ${wrapCells ? 'wrap-cells' : ''} ${monoValues ? 'vals-mono' : ''}`;
-
+  const isView = data.relKind === 'v' || data.relKind === 'm';
   const toggleCol = (name: string) => {
     if (hiddenSet.has(name)) {
       onChangeHiddenCols(hiddenCols.filter((c) => c !== name));
     } else {
-      // Prevent hiding the last remaining column
       if (data.columns.length - hiddenSet.size <= 1) return;
       onChangeHiddenCols([...hiddenCols, name]);
     }
   };
 
+  const tabs: ReadonlyArray<{
+    id: ColorTab;
+    label: string;
+    sw?: string;
+    count: number;
+    hint: string;
+  }> = [
+    { id: 'all', label: 'All', count: data.counts.all, hint: 'All rows with recent changes lifted to page 1' },
+    { id: 'new_row', label: 'Added', sw: 'a', count: data.counts.newRows, hint: 'Newly inserted rows' },
+    { id: 'manual_edit', label: 'Manual', sw: 'm', count: data.counts.manualUpdates, hint: 'Manual edits (pgAdmin / psql / SQL)' },
+    { id: 'mysql_sync', label: 'Sync', sw: 's', count: data.counts.mysqlSync, hint: 'One-way MySQL → PG sync writes' },
+    { id: 'app_write', label: 'API', sw: 'api', count: data.counts.appWrites, hint: 'Backend API / worker updates' },
+    { id: 'deleted', label: 'Deleted', sw: 'd', count: data.counts.deleted, hint: 'Recently deleted rows' },
+  ];
+
+  const totalChanged =
+    data.counts.newRows +
+    data.counts.manualUpdates +
+    data.counts.mysqlSync +
+    data.counts.appWrites +
+    data.counts.deleted;
+
   return (
-    <>
-      <div className="sub-toolbar">
-        <div className="table-title-group">
-          <h1 className="table-heading" style={{ margin: 0 }}>
+    <main className="main">
+      <div className="thead">
+        <span className="brace">
+          {`{ ${dbName || 'postgres'} / ${data.schemaName} `}
+          <i>{'}_'}</i>
+        </span>
+
+        <div className="title-row">
+          <h1 tabIndex={-1}>
             {data.tableName}
+            {isView && <span className="tag">view</span>}
           </h1>
-          <span className="table-schema-pill">{data.schemaName}</span>
-          <button
-            type="button"
-            className={`btn pin-header-btn ${isPinned ? 'pinned' : ''}`}
-            onClick={onTogglePin}
-            aria-pressed={isPinned}
-            title={
-              isPinned
-                ? `Unpin ${data.schemaName}.${data.tableName}`
-                : `Pin ${data.schemaName}.${data.tableName} to sidebar`
-            }
-          >
-            <Star size={11} fill={isPinned ? 'currentColor' : 'none'} strokeWidth={1.75} />
-            <span>{isPinned ? 'Pinned' : 'Pin'}</span>
-          </button>
-
-          {fromCache && (
-            <span
-              className="cache-badge"
-              title="Loaded from your PC's RAM cache — zero DB queries used"
+          <div className="actions">
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={isPinned}
+              onClick={onTogglePin}
+              title={isPinned ? 'Unpin table' : 'Pin table to sidebar'}
             >
-              <HardDrive size={10} /> PC cache
-            </span>
-          )}
+              <Pin size={15} fill={isPinned ? 'currentColor' : 'none'} />
+              <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+            </button>
 
-          {data.relKind === 'v' || data.relKind === 'm' ? (
-            <span
-              className="cache-badge"
-              title="Read-only PostgreSQL view — triggers attach to base tables"
-            >
-              View · read-only
-            </span>
-          ) : !data.trackerAttached ? (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span
-                className="status-chip chip-manual_edit"
-                title="Trigger not attached on this table yet — click Attach trigger to start highlighting changes"
+            <div className="popover-anchor" ref={colsMenuRef}>
+              <button
+                type="button"
+                className="btn"
+                aria-haspopup="true"
+                aria-expanded={showColsMenu}
+                onClick={() => setShowColsMenu((v) => !v)}
+                title="Show or hide columns on this computer"
               >
-                Trigger not attached
-              </span>
-              {onAttachTrigger && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ height: 22, padding: '0 8px', fontSize: 11 }}
-                  onClick={onAttachTrigger}
-                  disabled={attachingTrigger}
-                >
-                  {attachingTrigger ? 'Attaching…' : 'Attach trigger'}
-                </button>
-              )}
-            </span>
-          ) : null}
+                <Columns3 size={15} />
+                <span>
+                  {visibleColumns.length}/{data.columns.length} cols
+                </span>
+              </button>
 
-          {/* PC-instant filter + Enter/button for full-table DB search */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <div className="filter-wrap">
-              <Search size={13} className="filter-icon" />
-              <input
-                className="text-input filter-input"
-                style={{ width: 220 }}
-                placeholder="Filter on PC (Enter = search DB)"
-                value={localSearch}
-                onChange={(e) => onLocalSearchChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    onCommitDbSearch(localSearch.trim());
-                  }
-                }}
-              />
-              {(localSearch || dbSearch) && (
-                <button
-                  type="button"
-                  className="filter-clear"
-                  onClick={() => {
-                    onLocalSearchChange('');
-                    if (dbSearch) onCommitDbSearch('');
-                  }}
-                  aria-label="Clear search"
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className={`btn ${dbSearch && dbSearch === localSearch.trim() ? 'btn-active-soft' : ''}`}
-              style={{ height: 28, padding: '0 8px', fontSize: 11 }}
-              onClick={() => onCommitDbSearch(localSearch.trim())}
-              title="Run full-table search across all non-sensitive columns on Postgres"
-            >
-              Search DB
-            </button>
-          </div>
-
-          {/* Columns Visibility Picker (all columns visible by default, stored on PC) */}
-          <div className="popover-anchor" ref={colsMenuRef}>
-            <button
-              type="button"
-              className={`btn ${hiddenCols.length > 0 ? 'btn-active-soft' : ''}`}
-              style={{ height: 28, padding: '0 8px', fontSize: 11 }}
-              onClick={() => setShowColsMenu((v) => !v)}
-              aria-expanded={showColsMenu}
-              title="Show or hide columns on your PC"
-            >
-              <Columns3 size={12} />
-              <span className="mono">
-                {visibleColumns.length}/{data.columns.length} cols
-              </span>
-            </button>
-
-            {showColsMenu && (
-              <div className="popover-panel" style={{ right: 'auto', left: 0, width: 260 }}>
-                <div className="popover-title">
-                  <span>Columns ({visibleColumns.length}/{data.columns.length})</span>
-                  {hiddenCols.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-quiet"
-                      style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-                      onClick={() => onChangeHiddenCols([])}
-                    >
-                      Show all
-                    </button>
-                  )}
-                </div>
-                <input
-                  className="text-input"
-                  placeholder="Find column…"
-                  value={colFilter}
-                  onChange={(e) => setColFilter(e.target.value)}
-                />
-                <div className="columns-list">
-                  {filteredColumnList.map((col) => {
-                    const checked = !hiddenSet.has(col.name);
-                    return (
-                      <label key={col.name} className="popover-toggle-row" style={{ gap: 8 }}>
-                        <span
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            minWidth: 0,
-                          }}
-                        >
+              {showColsMenu && (
+                <div className="pop" role="dialog" aria-label="Choose columns">
+                  <div className="ph">
+                    <span>Columns in {data.tableName}</span>
+                    {hiddenCols.length > 0 && (
+                      <button type="button" onClick={() => onChangeHiddenCols([])}>
+                        Show all
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ padding: '0 4px 6px' }}>
+                    <input
+                      className="field-input"
+                      style={{ height: 30, fontSize: 12 }}
+                      placeholder="Find column…"
+                      value={colFilter}
+                      onChange={(e) => setColFilter(e.target.value)}
+                    />
+                  </div>
+                  <div className="pop-scroll">
+                    {filteredColumnList.map((col) => {
+                      const checked = !hiddenSet.has(col.name);
+                      return (
+                        <label key={col.name}>
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleCol(col.name)}
                           />
-                          <span
-                            className="mono"
-                            style={{
-                              fontSize: 11.5,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {col.name}
                           </span>
-                        </span>
-                        <span className="mono muted" style={{ fontSize: 10, flexShrink: 0 }}>
-                          {col.isPk ? 'PK' : col.dataType.slice(0, 12)}
-                        </span>
-                      </label>
-                    );
-                  })}
+                          <span className="type">{col.isPk ? 'PK' : col.dataType}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="btn"
+              aria-pressed={wrapCells}
+              onClick={onToggleWrap}
+              title="Wrap long cell text"
+            >
+              <WrapText size={15} />
+              <span>Wrap</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn primary"
+              onClick={onRefresh}
+              disabled={loading}
+              title="Refresh rows from PostgreSQL"
+            >
+              <RefreshCw size={15} className={loading ? 'spin' : undefined} />
+              <span>Refresh</span>
+            </button>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <label className="sidebar-toggle-row" style={{ gap: 6, fontSize: 11.5 }}>
+        <div className="meta">
+          <span>
+            <b>
+              {data.isEstimatedCount
+                ? `~${data.counts.all.toLocaleString()}`
+                : data.counts.all.toLocaleString()}
+            </b>{' '}
+            rows
+          </span>
+          <span>
+            <b>{data.columns.length}</b> columns
+          </span>
+          <span>
+            Key <b>{data.pkCols.length > 0 ? data.pkCols.join(', ') : 'none — matched by row hash'}</b>
+          </span>
+          {isView ? (
+            <span>Views are read as they are</span>
+          ) : data.trackerAttached ? (
+            <span className="ok">● Tracking changes</span>
+          ) : (
+            <span className="off">● Not tracked yet</span>
+          )}
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={ignoreTs}
               onChange={(e) => onToggleIgnoreTs(e.target.checked)}
+              style={{ width: 13, height: 13 }}
             />
-            <span>Hide updated_at / last_seen_at changes</span>
+            <span>Hide updated_at / last_seen_at</span>
           </label>
-          <span className="muted" style={{ fontSize: 11.5 }}>
-            Click a colored cell for its history
-          </span>
+        </div>
+
+        <div className="controls">
+          <div className="tabs" role="group" aria-label="Show rows">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={activeTab === t.id}
+                onClick={() => onChangeTab(t.id)}
+                title={t.hint}
+              >
+                {t.sw && <i className={`sw ${t.sw}`} />}
+                <span>{t.label}</span>
+                <span className="n">{t.count.toLocaleString()}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="filter">
+            <Search size={14} className="f-ic" />
+            <label className="sr" htmlFor="rowFilterInput">
+              Filter rows
+            </label>
+            <input
+              id="rowFilterInput"
+              type="search"
+              placeholder="Filter this page (Enter = search DB)"
+              value={localSearch}
+              onChange={(e) => onLocalSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  onCommitDbSearch(localSearch.trim());
+                }
+              }}
+              autoComplete="off"
+            />
+            {(localSearch || dbSearch) && (
+              <button
+                type="button"
+                className="filter-clear"
+                aria-label="Clear filter"
+                onClick={() => {
+                  onLocalSearchChange('');
+                  if (dbSearch) onCommitDbSearch('');
+                }}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="muted" style={{ padding: '6px 14px', fontSize: 12 }}>
-        Amber: manual / unknown source · Purple: API · Cyan: sync · Green: inserted · Red: deleted.
-        {' '}Highlights cover the selected time window.
-        {!data.trackerAttached && ' Exact cell tracking is inactive for this table. Enable Setup Triggers to capture future changes.'}
-        {data.pkCols.length === 0 && ' No primary key: identical rows cannot be distinguished and history may split after edits. Add a primary key for reliable row history.'}
+      {sampleBanner && (
+        <div className="banner" role="status">
+          <Zap size={16} className="b-ic" />
+          <p>{sampleBanner}</p>
+          <button type="button" className="btn primary sm" onClick={onConfigureConnection}>
+            Connect database
+          </button>
+          {onExitSample && (
+            <button type="button" className="btn sm" onClick={onExitSample}>
+              Exit preview
+            </button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="banner error" role="alert">
+          <Zap size={16} className="b-ic" />
+          <p>{error}</p>
+          <button type="button" className="btn sm" onClick={onConfigureConnection}>
+            Connections
+          </button>
+        </div>
+      )}
+
+      {!isView && !data.trackerAttached && (
+        <div className="banner">
+          <Zap size={16} className="b-ic" />
+          <p>
+            <b>{data.tableName} isn’t tracked yet.</b> Attach the trigger and PgLens will start highlighting added, changed, and deleted rows from now on.
+          </p>
+          {onAttachTrigger && (
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={attachingTrigger}
+              onClick={onAttachTrigger}
+            >
+              {attachingTrigger ? 'Attaching…' : 'Attach trigger'}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="hint" aria-live="polite">
+        {dbSearch && (
+          <>
+            <span className="chip">
+              Whole table: “{dbSearch}”
+              <button
+                type="button"
+                aria-label="Clear whole-table search"
+                onClick={() => onCommitDbSearch('')}
+              >
+                <X size={11} />
+              </button>
+            </span>
+            <span>{data.totalRows.toLocaleString()} matching row{data.totalRows === 1 ? '' : 's'}</span>
+          </>
+        )}
+        {sortCol && (
+          <span className="chip">
+            Sorted by {sortCol} {sortDir === 'asc' ? '↑' : '↓'}
+            <button type="button" aria-label="Clear sorting" onClick={onClearSort}>
+              <X size={11} />
+            </button>
+          </span>
+        )}
+        {localSearch.trim() ? (
+          <span>
+            Showing {displayedRows.length} of {data.rows.length} rows on this page. Press <kbd>Enter</kbd> to search the whole table.
+          </span>
+        ) : !sortCol && !dbSearch && activeTab === 'all' && data.trackerAttached && totalChanged > 0 ? (
+          <span>
+            {totalChanged} recent change{totalChanged === 1 ? ' is' : 's are'} highlighted and lifted to page 1. Click a row or colored cell to inspect.
+          </span>
+        ) : null}
       </div>
-      <div className="grid-wrap">
-        <table className={tableCls}>
-          <thead>
-            <tr>
-              <th className="sticky-gutter">Change</th>
-              {visibleColumns.map((col) => {
-                const isSorted = sortCol === col.name;
-                return (
-                  <th
-                    key={col.name}
-                    onClick={() => onSort(col.name)}
-                    style={{ cursor: 'pointer' }}
-                    title={`${col.name} (${col.dataType})${col.nullable ? ' · nullable' : ' · NOT NULL'} — click to sort`}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      {col.isPk && <KeyRound size={11} color="var(--diff-manual-bar)" />}
-                      <span className="mono">{col.name}</span>
-                      {isSorted &&
-                        (sortDir === 'asc' ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
-                    </span>
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
 
-          <tbody>
-            {displayedRows.length === 0 && (
+      <div className="grid-wrap" aria-busy={loading}>
+        {loading && <div className="grid-loading-bar" role="status" aria-label="Loading rows" />}
+        {displayedRows.length === 0 ? (
+          <div className="no-rows">
+            <h3>
+              {loading
+                ? 'Loading rows…'
+                : localSearch.trim() || dbSearch
+                  ? 'No rows match'
+                  : 'Nothing here'}
+            </h3>
+            <p>
+              {loading
+                ? `Reading ${data.schemaName}.${data.tableName} in read-only mode.`
+                : localSearch.trim() && !dbSearch
+                  ? 'Nothing on this page matches. Press Enter to search the whole table.'
+                  : dbSearch
+                    ? 'No row in this table contains that text.'
+                    : activeTab === 'all'
+                      ? 'This table is empty.'
+                      : 'No rows with this kind of change in the selected time window.'}
+            </p>
+          </div>
+        ) : (
+          <table className="grid">
+            <caption className="sr">
+              {data.schemaName}.{data.tableName} rows, page {page}
+            </caption>
+            <thead>
               <tr>
-                <td
-                  colSpan={visibleColumns.length + 1}
-                  style={{ padding: 0, cursor: 'default' }}
-                >
-                  <div className="empty-state">
-                    <div className="empty-state-title">
-                      {loading ? 'Loading rows…' : 'No matching rows'}
-                    </div>
-                    <div style={{ fontSize: 12 }}>
-                      {loading
-                        ? `Reading ${data.schemaName}.${data.tableName} in read-only mode.`
-                        : localSearch.trim() && !dbSearch
-                          ? 'No rows on this page match your PC filter. Press Enter or click "Search DB" to search the whole table.'
-                          : `Nothing matched "${data.tab}" in the selected time window.`}
-                    </div>
-                  </div>
-                </td>
+                <th className="mk" scope="col">
+                  <span className="sr">Change</span>
+                </th>
+                {visibleColumns.map((col) => {
+                  const isSorted = sortCol === col.name;
+                  const isNum = NUMERIC_RE.test(col.dataType);
+                  return (
+                    <th
+                      key={col.name}
+                      scope="col"
+                      className={isNum ? 'num' : undefined}
+                      aria-sort={isSorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSort(col.name)}
+                        title={`${col.name} (${col.dataType})${col.nullable ? ' · nullable' : ' · NOT NULL'} — click to sort`}
+                      >
+                        {col.isPk && (
+                          <span className="key" title="Primary key">
+                            PK
+                          </span>
+                        )}
+                        <span>{col.name}</span>
+                        <span className="type">{col.udtName || col.dataType}</span>
+                        <span className="arrow" aria-hidden="true">
+                          {isSorted ? (sortDir === 'asc' ? '▲' : '▼') : ''}
+                        </span>
+                      </button>
+                    </th>
+                  );
+                })}
               </tr>
-            )}
-
-            {displayedRows.map((row, idx) => {
-              const rowCls =
-                row.rowHighlight === 'new_row'
-                  ? 'row-new_row'
-                  : row.rowHighlight === 'mysql_new_row'
-                    ? 'row-mysql_new_row'
-                    : row.rowHighlight === 'deleted'
-                      ? 'row-deleted'
-                      : row.changedCellCount > 0
-                        ? `row-has_changes row-src-${row.rowSourceKind}`
-                        : '';
-              return (
-                <tr
-                  key={`${row.pkText}-${page}-${idx}`}
-                  className={rowCls}
-                  onClick={() => onSelectRow(row)}
-                >
-                  <td className="sticky-gutter">
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                      {rowChip(row)}
-                      {row.mysqlOrigin && (
-                        <span className="mono mysql-origin-label">
-                          MySQL #{row.mysqlOrigin.legacyId}
+            </thead>
+            <tbody>
+              {displayedRows.map((row, idx) => {
+                const marker = rowMarker(row);
+                const selected = selectedRowPk !== null && row.pkText === selectedRowPk;
+                return (
+                  <tr
+                    key={`${row.pkText}-${page}-${idx}`}
+                    className={marker?.cls}
+                    tabIndex={idx === 0 || selected ? 0 : -1}
+                    aria-selected={selected}
+                    onClick={() => onSelectRow(row)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectRow(row);
+                      } else if (e.key === 'ArrowDown' && e.currentTarget.nextElementSibling) {
+                        e.preventDefault();
+                        (e.currentTarget.nextElementSibling as HTMLElement).focus();
+                      } else if (e.key === 'ArrowUp' && e.currentTarget.previousElementSibling) {
+                        e.preventDefault();
+                        (e.currentTarget.previousElementSibling as HTMLElement).focus();
+                      }
+                    }}
+                  >
+                    <td className="mk">
+                      {marker && (
+                        <span
+                          className="mk-badge"
+                          title={
+                            row.mysqlOrigin
+                              ? `${marker.label} · MySQL #${row.mysqlOrigin.legacyId}`
+                              : marker.label
+                          }
+                        >
+                          {marker.glyph}
                         </span>
                       )}
-                    </div>
-                  </td>
+                    </td>
+                    {visibleColumns.map((col) => {
+                      const val = row.values[col.name];
+                      const changed = row.changedCells[col.name];
+                      const formatted = formatCellValue(val, col.dataType);
+                      const isNum = NUMERIC_RE.test(col.dataType);
+                      const oldRaw = changed
+                        ? formatCellValue(changed.beforeVal, col.dataType).rawText
+                        : null;
+                      const tooltip = changed
+                        ? `${changed.sourceKind.toUpperCase()} by ${changed.dbUser}${changed.appName ? ` via ${changed.appName}` : ''}\nBefore: ${oldRaw}\nAfter: ${formatted.rawText}\nAt: ${new Date(changed.occurredAt).toLocaleString()}`
+                        : formatted.rawText;
 
-                  {visibleColumns.map((col) => {
-                    const val = row.values[col.name];
-                    const changed = row.changedCells[col.name];
-                    const cellCls = changed ? `cell-${changed.sourceKind}` : '';
-                    const formatted = formatCellValue(val, col.dataType);
-                    const oldFormatted = changed
-                      ? formatCellValue(changed.beforeVal, col.dataType).rawText
-                      : null;
-                    const useMono = monoValues || isMonoColumn(col.dataType, col.isPk);
-                    const tooltip = changed
-                      ? `${changed.sourceKind.toUpperCase()} by ${changed.dbUser}${changed.appName ? ` via ${changed.appName}` : ''}\nBefore: ${oldFormatted}\nAfter: ${formatted.rawText}\nAt: ${new Date(changed.occurredAt).toLocaleString()}`
-                      : formatted.rawText;
+                      const cls = [
+                        isNum ? 'num' : '',
+                        changed ? cellDiffClass(changed.sourceKind) : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ');
 
-                    return (
-                      <td key={col.name} className={cellCls} title={tooltip}
-                        tabIndex={changed ? 0 : undefined}
-                        aria-label={changed ? `${col.name} changed. Open cell history` : undefined}
-                        onClick={changed ? (e) => { e.stopPropagation(); onSelectCell(row, col.name); } : undefined}
-                        onKeyDown={changed ? (e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault(); onSelectCell(row, col.name);
+                      return (
+                        <td
+                          key={col.name}
+                          className={cls || undefined}
+                          title={tooltip}
+                          tabIndex={changed ? 0 : undefined}
+                          onClick={
+                            changed
+                              ? (e) => {
+                                  e.stopPropagation();
+                                  onSelectCell(row, col.name);
+                                }
+                              : undefined
                           }
-                        } : undefined}
-                      >
-                        {changed && changed.sourceKind !== 'timestamp_fallback' && (
-                          <>
-                            <span className="cell-old-preview">{oldFormatted}</span>
-                            <span className="cell-arrow">→</span>
-                          </>
-                        )}
-                        {formatted.kind === 'null' ? (
-                          <span className="null-pill">NULL</span>
-                        ) : formatted.kind === 'empty' ? (
-                          <span className="cell-empty">empty</span>
-                        ) : formatted.kind === 'bool-true' || formatted.kind === 'bool-false' ? (
-                          <span
-                            className={`bool-pill ${
-                              formatted.kind === 'bool-true' ? 'bool-true' : 'bool-false'
-                            }`}
-                          >
-                            <span className="bool-dot" />
-                            {formatted.text}
-                          </span>
-                        ) : (
-                          <span
-                            className={`cell-val ${
-                              formatted.kind === 'ts'
-                                ? 'ts-cell'
-                                : useMono
-                                  ? 'cell-mono'
-                                  : ''
-                            }`}
-                          >
-                            {formatted.text}
-                          </span>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                          onKeyDown={
+                            changed
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    onSelectCell(row, col.name);
+                                  }
+                                }
+                              : undefined
+                          }
+                        >
+                          {changed && changed.sourceKind !== 'timestamp_fallback' && (
+                            <span className="old-inline">{oldRaw}</span>
+                          )}
+                          {formatted.kind === 'null' ? (
+                            <span className="null">NULL</span>
+                          ) : formatted.kind === 'empty' ? (
+                            <span className="empty-val">empty</span>
+                          ) : formatted.kind === 'bool-true' ? (
+                            <span className="pill good">true</span>
+                          ) : formatted.kind === 'bool-false' ? (
+                            <span className="pill bad">false</span>
+                          ) : (
+                            formatted.text
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
-
-      <div className="footer-bar">
-        <div>
-          Showing <strong className="mono">{displayedRows.length}</strong>
-          {localSearch.trim() && displayedRows.length !== data.rows.length ? (
-            <span className="muted"> (filtered from {data.rows.length} on page)</span>
-          ) : null}{' '}
-          of{' '}
-          <strong className="mono">
-            {data.isEstimatedCount ? `~${data.totalRows.toLocaleString()}` : data.totalRows.toLocaleString()}
-          </strong>{' '}
-          rows
-          {dbSearch && (
-            <span className="muted" style={{ marginLeft: 8 }}>
-              · DB filter: <span className="mono">{dbSearch}</span>
-            </span>
-          )}
-          {data.pkCols.length > 0 ? (
-            <span className="muted" style={{ marginLeft: 12 }}>
-              PK: <span className="mono">{data.pkCols.join(', ')}</span>
-            </span>
-          ) : (
-            <span className="muted" style={{ marginLeft: 12 }}>
-              No PK (all columns readable)
-            </span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <select
-            className="select-input"
-            value={pageSize}
-            onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            aria-label="Rows per page"
-          >
-            <option value={25}>25 / page</option>
-            <option value={50}>50 / page</option>
-            <option value={100}>100 / page</option>
-            <option value={200}>200 / page</option>
-          </select>
-
-          <button
-            type="button"
-            className="btn"
-            disabled={page <= 1}
-            onClick={() => onPageChange(page - 1)}
-          >
-            <ChevronLeft size={14} /> Prev
-          </button>
-          <span className="mono" style={{ fontSize: 11.5 }}>
-            Page {page} / {totalPages}
-          </span>
-          <button
-            type="button"
-            className="btn"
-            disabled={page >= totalPages}
-            onClick={() => onPageChange(page + 1)}
-          >
-            Next <ChevronRight size={14} />
-          </button>
-        </div>
-      </div>
-    </>
+    </main>
   );
 }

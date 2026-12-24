@@ -321,9 +321,12 @@ export async function getTableRows(params: {
   sortDir?: 'asc' | 'desc';
   ignoreTimestampNoise?: boolean;
 }): Promise<TableRowsResponse> {
-  const page = Math.max(1, params.page || 1);
-  const pageSize = Math.min(200, Math.max(10, params.pageSize || 50));
-  const windowMinutes = Math.max(1, params.windowMinutes || 60);
+  const rawPage = Number.isFinite(params.page) ? params.page : 1;
+  const rawPageSize = Number.isFinite(params.pageSize) ? params.pageSize : 50;
+  const rawWindow = Number.isFinite(params.windowMinutes) ? params.windowMinutes : 60;
+  const page = Math.max(1, Math.trunc(rawPage));
+  const pageSize = Math.min(200, Math.max(10, Math.trunc(rawPageSize)));
+  const windowMinutes = Math.max(1, Math.trunc(rawWindow));
 
   return withReadOnly(params.envId, async (client) => {
     const meta = await getTableMetadata(client, params.schemaName, params.tableName);
@@ -417,6 +420,28 @@ export async function getTableRows(params: {
       }
 
       const offset = (page - 1) * pageSize;
+      const delWheres = [
+        `schema_name = $1`,
+        `table_name = $2`,
+        `op = 'DELETE'`,
+        `occurred_at >= now() - make_interval(mins => $3)`,
+      ];
+      const delArgs: unknown[] = [params.schemaName, params.tableName, windowMinutes];
+      let filteredDeletedTotal = counts.deleted;
+      if (params.search?.trim()) {
+        delArgs.push(`%${params.search.trim()}%`);
+        const pIdx = delArgs.length;
+        delWheres.push(`(COALESCE(before_vals::text, '') ILIKE $${pIdx} OR row_pk_text ILIKE $${pIdx})`);
+        const dCntRes = await client.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt FROM jd_inspector.change_events WHERE ${delWheres.join(' AND ')}`,
+          delArgs,
+        );
+        filteredDeletedTotal = Number(dCntRes.rows[0]?.cnt ?? 0);
+      }
+      const delWhereSql = delWheres.join(' AND ');
+      delArgs.push(pageSize, offset);
+      const delLimIdx = delArgs.length - 1;
+      const delOffIdx = delArgs.length;
       const delRes = await client.query<{
         id: string;
         occurred_at: Date;
@@ -439,13 +464,10 @@ export async function getTableRows(params: {
                 source_kind, changed_cols, before_vals, after_vals, db_user, role_name,
                 app_name, app_user_id, tx_id::text
            FROM jd_inspector.change_events
-          WHERE schema_name = $1
-            AND table_name = $2
-            AND op = 'DELETE'
-            AND occurred_at >= now() - make_interval(mins => $3)
+          WHERE ${delWhereSql}
           ORDER BY occurred_at DESC, id DESC
-          LIMIT $4 OFFSET $5`,
-        [params.schemaName, params.tableName, windowMinutes, pageSize, offset],
+          LIMIT $${delLimIdx} OFFSET $${delOffIdx}`,
+        delArgs,
       );
 
       const deletedEvents: ChangeEventRecord[] = delRes.rows.map((r) => ({
@@ -490,7 +512,7 @@ export async function getTableRows(params: {
         tab: params.tab,
         page,
         pageSize,
-        totalRows: counts.deleted,
+        totalRows: filteredDeletedTotal,
         counts,
         rows: deletedRows,
         deletedEvents,

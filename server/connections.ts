@@ -163,6 +163,22 @@ export function getProfile(envId: EnvId): ConnectionProfile {
   return found;
 }
 
+function validateConnectionString(urlStr: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    throw new Error('Invalid PostgreSQL URL format. Expected postgresql://user:pass@host:5432/database');
+  }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error('PostgreSQL URL must start with postgres:// or postgresql://');
+  }
+  if (!parsed.hostname) {
+    throw new Error('PostgreSQL URL is missing a host or IP address');
+  }
+  return urlStr;
+}
+
 export function resolveInputConnectionString(input: {
   envId?: EnvId;
   connectionString?: string;
@@ -172,7 +188,9 @@ export function resolveInputConnectionString(input: {
   user?: string;
   password?: string;
 }): string {
-  if (input.connectionString?.trim()) return input.connectionString.trim();
+  if (input.connectionString?.trim()) {
+    return validateConnectionString(input.connectionString.trim());
+  }
   if (input.host?.trim() && input.database?.trim() && input.user?.trim()) {
     // If password left blank on edit, preserve saved password from existing profile with same envId
     let pwd = input.password;
@@ -269,6 +287,16 @@ function formatConnectionError(err: unknown): string {
   return raw;
 }
 
+function stripSslModeParam(connectionString: string): string {
+  try {
+    const u = new URL(connectionString);
+    u.searchParams.delete('sslmode');
+    return u.toString();
+  } catch {
+    return connectionString;
+  }
+}
+
 export function getPool(envId: EnvId): pg.Pool {
   const existing = pools.get(envId);
   if (existing) return existing;
@@ -277,13 +305,16 @@ export function getPool(envId: EnvId): pg.Pool {
   const ssl = resolveSslOption(profile.connectionString, profile.sslMode);
 
   const pool = new pg.Pool({
-    connectionString: profile.connectionString,
+    connectionString: stripSslModeParam(profile.connectionString),
     max: 3,
     idleTimeoutMillis: 15_000,
     connectionTimeoutMillis: 8_000,
     statement_timeout: 12_000,
     application_name: 'jd-db-inspector',
     ssl,
+  });
+  pool.on('error', (err) => {
+    console.warn(`[PgLens] Idle pool error (${envId}):`, err.message);
   });
   pools.set(envId, pool);
   return pool;
@@ -308,17 +339,25 @@ export async function testConnection(input: {
 }> {
   let pool: pg.Pool;
   let temp = false;
-  const resolved = resolveInputConnectionString(input);
+  let resolved: string;
+  try {
+    resolved = resolveInputConnectionString(input);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 
   if (resolved) {
     const sslMode = input.sslMode ?? 'no-verify';
     pool = new pg.Pool({
-      connectionString: resolved,
+      connectionString: stripSslModeParam(resolved),
       max: 1,
       connectionTimeoutMillis: 8_000,
       statement_timeout: 8_000,
       application_name: 'jd-db-inspector-test',
       ssl: resolveSslOption(resolved, sslMode),
+    });
+    pool.on('error', () => {
+      // Prevent unhandled error event if temp connection drops mid-test
     });
     temp = true;
   } else if (input.envId) {

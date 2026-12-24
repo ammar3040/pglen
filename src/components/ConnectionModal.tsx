@@ -10,22 +10,16 @@ interface Props {
   onClose: () => void;
 }
 
-function envColor(tier: SafeConnectionProfile['tier']): string {
-  if (tier === 'live') return 'var(--env-live)';
-  if (tier === 'staging') return 'var(--env-staging)';
-  return 'var(--env-local)';
-}
-
 export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }: Props) {
   const [selectedId, setSelectedId] = useState<EnvId>(initialEnvId ?? connections[0]?.id ?? 'local');
   const current = connections.find((c) => c.id === selectedId) ?? connections[0];
 
   const [mode, setMode] = useState<'fields' | 'url'>('fields');
-  const [label, setLabel] = useState(current?.label ?? 'Staging IP');
+  const [label, setLabel] = useState(current?.label ?? 'Staging');
   const [host, setHost] = useState(current?.host ?? '');
   const [port, setPort] = useState(String(current?.port ?? 5432));
-  const [database, setDatabase] = useState(current?.database ?? 'jd');
-  const [user, setUser] = useState(current?.user ?? 'jd');
+  const [database, setDatabase] = useState(current?.database ?? '');
+  const [user, setUser] = useState(current?.user ?? '');
   const [password, setPassword] = useState('');
   const [url, setUrl] = useState('');
   const [sslMode, setSslMode] = useState<SslMode>(current?.sslMode ?? 'no-verify');
@@ -38,8 +32,8 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
     setLabel(found?.label ?? selectedId);
     setHost(found?.host ?? '');
     setPort(String(found?.port ?? 5432));
-    setDatabase(found?.database ?? 'jd');
-    setUser(found?.user ?? 'jd');
+    setDatabase(found?.database ?? '');
+    setUser(found?.user ?? '');
     setPassword('');
     setUrl('');
     setSslMode(found?.sslMode ?? (found?.id === 'local' ? 'disable' : 'no-verify'));
@@ -49,6 +43,14 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
   useEffect(() => {
     syncFormFromProfile(current);
   }, [selectedId, current?.maskedUrl]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handleUrlChange = (nextUrl: string) => {
     setUrl(nextUrl);
@@ -60,22 +62,8 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
         setSslMode('no-verify');
       }
     } catch {
-      // user is still typing URL
+      // still typing
     }
-  };
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
-  const pickEnv = (id: EnvId) => {
-    const found = connections.find((c) => c.id === id);
-    setSelectedId(id);
-    syncFormFromProfile(found);
   };
 
   const buildPayload = (): {
@@ -89,11 +77,7 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
     sslMode: SslMode;
   } => {
     if (mode === 'url' && url.trim()) {
-      return {
-        envId: selectedId,
-        connectionString: url.trim(),
-        sslMode,
-      };
+      return { envId: selectedId, connectionString: url.trim(), sslMode };
     }
     if (host.trim() && database.trim() && user.trim()) {
       return {
@@ -157,7 +141,7 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
       });
       setTestResult({
         ok: true,
-        msg: 'Saved connection profile locally (shared across web & Windows app).',
+        msg: 'Connection saved locally on this computer.',
       });
       onSaved();
     } catch (err) {
@@ -168,85 +152,91 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
   };
 
   return (
-    <div className="overlay overlay-center" onClick={onClose}>
+    <div className="overlay" onClick={onClose}>
       <div
-        className="modal"
+        className="dialog-card"
         role="dialog"
         aria-modal="true"
-        aria-label="Database connections"
+        aria-labelledby="connHeading"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="panel-head">
-          <div className="panel-title">Connections</div>
-          <button type="button" className="btn btn-quiet btn-icon" onClick={onClose} aria-label="Close connections dialog">
-            <X size={15} />
+        <div className="d-head">
+          <div>
+            <span className="brace">
+              {'{ Connections '}
+              <i>{'}_'}</i>
+            </span>
+            <h2 id="connHeading">Your three environments</h2>
+            <p>
+              Enter a host/IP or paste a PostgreSQL connection URL. Details stay on this computer and passwords are never returned to the UI.
+            </p>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close connections">
+            <X size={16} />
           </button>
         </div>
 
-        <div className="panel-body">
-          <div className="segmented" style={{ marginBottom: 14 }}>
-            {connections.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={`seg-btn ${selectedId === c.id ? 'active' : ''}`}
-                onClick={() => pickEnv(c.id)}
-              >
-                <span
-                  className={`env-square ${c.configured ? '' : 'unconfigured'}`}
-                  style={{ background: envColor(c.tier) }}
-                />
-                <span>{c.label}</span>
-                <span className="muted" style={{ fontSize: 10 }}>
-                  {c.configured ? '●' : '○'}
-                </span>
-              </button>
-            ))}
+        <div className="d-body">
+          <div className="envs" style={{ marginLeft: 0, marginBottom: 14, width: 'fit-content' }}>
+            {connections.map((c) => {
+              const tier = c.tier === 'live' ? 'live' : c.tier === 'staging' ? 'staging' : 'local';
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={selectedId === c.id}
+                  onClick={() => {
+                    setSelectedId(c.id);
+                    syncFormFromProfile(c);
+                  }}
+                >
+                  <i className={`dot ${tier}${c.configured ? '' : ' unconfigured'}`} />
+                  <span>{c.label}</span>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="card">
-            <div className="card-header" style={{ flexWrap: 'wrap' }}>
-              <div style={{ fontSize: 12, fontWeight: 400 }} className="muted">
+          <div className="env-card active">
+            <div className="top" style={{ marginBottom: 12 }}>
+              <span style={{ fontSize: 12.5 }} className="muted">
                 Saved:{' '}
-                <span className="mono" style={{ color: 'var(--text-1)' }}>
+                <code style={{ color: 'var(--fg)' }}>
                   {current?.configured ? current.maskedUrl : 'Not configured'}
-                </span>
-              </div>
-
-              <div className="segmented">
+                </code>
+              </span>
+              <span className="seg" style={{ marginLeft: 'auto' }}>
                 <button
                   type="button"
-                  className={`seg-btn ${mode === 'fields' ? 'active' : ''}`}
+                  aria-pressed={mode === 'fields'}
                   onClick={() => setMode('fields')}
                 >
                   Host / IP
                 </button>
                 <button
                   type="button"
-                  className={`seg-btn ${mode === 'url' ? 'active' : ''}`}
+                  aria-pressed={mode === 'url'}
                   onClick={() => setMode('url')}
                 >
                   Full URL
                 </button>
-              </div>
+              </span>
             </div>
 
-            <div style={{ display: 'grid', gap: 10 }}>
+            <div className="form-grid">
               <label className="form-label">
                 <span>Display Label</span>
-                <input className="text-input" value={label} onChange={(e) => setLabel(e.target.value)} />
+                <input className="field-input" value={label} onChange={(e) => setLabel(e.target.value)} />
               </label>
 
               {mode === 'fields' ? (
                 <>
-                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 100px', gap: 10 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: 10 }}>
                     <label className="form-label">
                       <span>PostgreSQL Host / IP Address</span>
                       <input
-                        className="text-input mono"
-                        placeholder={
-                          selectedId === 'local' ? '127.0.0.1' : 'e.g. 10.0.1.25 or db.example.com'
-                        }
+                        className="field-input mono"
+                        placeholder={selectedId === 'local' ? '127.0.0.1' : '10.0.1.25 or db.example.com'}
                         value={host}
                         onChange={(e) => setHost(e.target.value)}
                       />
@@ -254,7 +244,7 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
                     <label className="form-label">
                       <span>Port</span>
                       <input
-                        className="text-input mono"
+                        className="field-input mono"
                         value={port}
                         onChange={(e) => setPort(e.target.value)}
                       />
@@ -265,7 +255,7 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
                     <label className="form-label">
                       <span>Database</span>
                       <input
-                        className="text-input mono"
+                        className="field-input mono"
                         value={database}
                         onChange={(e) => setDatabase(e.target.value)}
                       />
@@ -273,17 +263,15 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
                     <label className="form-label">
                       <span>Username</span>
                       <input
-                        className="text-input mono"
+                        className="field-input mono"
                         value={user}
                         onChange={(e) => setUser(e.target.value)}
                       />
                     </label>
                     <label className="form-label">
-                      <span>
-                        Password {current?.configured ? '(blank keeps current)' : ''}
-                      </span>
+                      <span>Password {current?.configured ? '(blank keeps)' : ''}</span>
                       <input
-                        className="text-input mono"
+                        className="field-input mono"
                         type="password"
                         placeholder="••••••••"
                         value={password}
@@ -294,11 +282,11 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
                 </>
               ) : (
                 <label className="form-label">
-                  <span>PostgreSQL Connection URL (read-only role recommended for Staging/Live)</span>
+                  <span>PostgreSQL Connection URL</span>
                   <input
-                    className="text-input mono"
+                    className="field-input mono"
                     type="password"
-                    placeholder="postgresql://readonly_user:password@IP:5432/jd?sslmode=require"
+                    placeholder="postgresql://readonly_user:password@host:5432/db?sslmode=require"
                     value={url}
                     onChange={(e) => handleUrlChange(e.target.value)}
                   />
@@ -308,7 +296,7 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
               <label className="form-label">
                 <span>SSL Mode</span>
                 <select
-                  className="select-input"
+                  className="field-select"
                   value={sslMode}
                   onChange={(e) => setSslMode(e.target.value as SslMode)}
                 >
@@ -325,20 +313,24 @@ export function ConnectionModal({ connections, initialEnvId, onSaved, onClose }:
                 <span>{testResult.msg}</span>
               </div>
             )}
-
-            <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-              <button type="button" className="btn" onClick={handleTest} disabled={testing}>
-                <PlugZap size={13} /> {testing ? 'Testing…' : 'Test connection'}
-              </button>
-              <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving}>
-                {saving ? 'Saving…' : 'Save profile'}
-              </button>
-            </div>
           </div>
 
-          <div className="muted" style={{ fontSize: 11 }}>
-            Saved locally in `jd-db-inspector/data/connections.json` (git-ignored) and shared between the Windows desktop app and web inspector. Passwords are never returned to the UI.
-          </div>
+          <p className="muted" style={{ fontSize: 11.5, marginTop: 12 }}>
+            Saved locally on your computer (<code>data/connections.json</code> in local web mode, or your OS app data folder in the desktop app).
+          </p>
+        </div>
+
+        <div className="d-foot">
+          <button type="button" className="btn" onClick={handleTest} disabled={testing}>
+            <PlugZap size={14} />
+            <span>{testing ? 'Testing…' : 'Test connection'}</span>
+          </button>
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn primary" onClick={handleSave} disabled={saving}>
+            {saving ? 'Saving…' : 'Save connection'}
+          </button>
         </div>
       </div>
     </div>
