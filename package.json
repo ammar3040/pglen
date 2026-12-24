@@ -1,0 +1,104 @@
+{
+  "name": "jd-db-inspector",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/electron/main.js",
+  "description": "PgLens — PostgreSQL Change & Diff Inspector",
+  "author": "PgLens",
+  "scripts": {
+    "app": "bun scripts/release.mjs",
+    "run:app": "bun scripts/release.mjs",
+    "app:local": "bun scripts/release.mjs --local",
+    "test:release": "tsc -p tsconfig.release-tests.json && node --test scripts/release.test.mjs .release-tests/tests/update-controller.test.js",
+    "dev": "bun server/dev.ts",
+    "dev:api": "bun --watch server/index.ts",
+    "dev:ui": "vite --port 5188",
+    "build": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "start": "bun server/index.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "bun test",
+    "tracker:install": "bun server/cli-tracker.ts install",
+    "tracker:status": "bun server/cli-tracker.ts status",
+    "app:dev": "bun run build && bun run build:electron && electron .",
+    "app:build": "bun scripts/release.mjs --local"
+  },
+  "build": {
+    "appId": "com.pglens.desktop",
+    "productName": "PgLens",
+    "directories": {
+      "output": "release"
+    },
+    "portable": {
+      "artifactName": "PgLens-${version}-${os}-${arch}-portable.${ext}"
+    },
+    "artifactName": "PgLens-${version}-${os}-${arch}.${ext}",
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "PgLens-${version}-windows-${arch}-setup.${ext}"
+    },
+    "mac": {
+      "target": ["dmg", "zip"],
+      "category": "public.app-category.developer-tools",
+      "hardenedRuntime": true
+    },
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Development",
+      "maintainer": "PgLens",
+      "icon": "electron/icon.png"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "sql/**/*",
+      "electron/icon.ico",
+      "electron/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "sql",
+        "to": "sql"
+      },
+      {
+        "from": "electron/icon.ico",
+        "to": "electron/icon.ico"
+      }
+    ],
+    "win": {
+      "icon": "electron/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12",
+    "lucide-react": "^0.511.0",
+    "pg": "^8.16.3",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/pg": "^8.15.5",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

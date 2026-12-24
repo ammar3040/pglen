@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.electron.json",
+  "compilerOptions": { "outDir": ".test-build" },
+  "include": ["server/cell-highlights.integration.ts"]
+}

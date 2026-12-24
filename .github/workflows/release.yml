@@ -1,0 +1,90 @@
+name: Build PgLens release
+run-name: PgLens ${{ inputs.version }} ${{ inputs.request_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable version (for example 1.0.1)
+        required: true
+        type: string
+      request_id:
+        description: Release command correlation ID
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: pglens-release-${{ inputs.version }}
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.5'
+      - name: Reject existing release version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          bun -e "import {validateVersion} from './scripts/release-lib.mjs'; validateVersion(process.env.VERSION)"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "This release version already exists. Use a newer version."
+            exit 1
+          fi
+      - name: Build native installers and update metadata
+        env:
+          PGLENS_RELEASE_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || secrets.WIN_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: bun run app --local --ci --version "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PgLens-${{ inputs.version }}-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            release/${{ inputs.version }}/*.exe
+            release/${{ inputs.version }}/*.dmg
+            release/${{ inputs.version }}/*.zip
+            release/${{ inputs.version }}/*.AppImage
+            release/${{ inputs.version }}/*.deb
+            release/${{ inputs.version }}/*.blockmap
+            release/${{ inputs.version }}/latest*.yml
+  draft-release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create draft with all installers and update manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          test -f artifacts/latest.yml
+          test -f artifacts/latest-linux.yml
+          test -f artifacts/latest-mac.yml
+          gh release create "v$VERSION" artifacts/* --target "$RELEASE_COMMIT" --draft --title "PgLens $VERSION" --notes "PgLens $VERSION. Install the package for your platform. Existing users can use App > Check for updates after this release is published."

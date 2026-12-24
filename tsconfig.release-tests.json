@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.electron.json",
+  "compilerOptions": { "outDir": ".release-tests" },
+  "include": ["electron/update-controller.ts", "tests/update-controller.test.ts"]
+}

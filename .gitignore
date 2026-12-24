@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-electron/
+release/
+release-updated/
+.env
+data/connections.json
+*.log
+.tools/
+.test-postgres/
+.test-build/
+.release-tests/
+.release.lock
