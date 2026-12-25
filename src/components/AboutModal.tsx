@@ -139,8 +139,8 @@ export function AboutModal({ onClose }: Props) {
               <li>
                 <Lock size={13} />
                 <span>
-                  <strong>Sandboxed desktop shell:</strong> <code>contextIsolation: true</code>,{' '}
-                  <code>nodeIntegration: false</code>, <code>sandbox: true</code>, and origin-checked IPC.
+                  <strong>Sandboxed desktop shell:</strong> strict local-only IPC with origin/capability
+                  checks and zero remote script execution.
                 </span>
               </li>
             </ul>

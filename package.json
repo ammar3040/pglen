@@ -1,6 +1,6 @@
 {
   "name": "jd-db-inspector",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "type": "module",
   "main": "dist-electron/electron/main.js",
@@ -22,7 +22,10 @@
     "tracker:install": "bun server/cli-tracker.ts install",
     "tracker:status": "bun server/cli-tracker.ts status",
     "app:dev": "bun run build && bun run build:electron && electron .",
-    "app:build": "bun scripts/release.mjs --local"
+    "app:build": "bun scripts/release.mjs --local",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "build": {
     "appId": "com.pglens.desktop",
@@ -115,6 +118,7 @@
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "@types/bun": "^1.4.5",
     "@types/pg": "^8.15.5",
     "@types/react": "^19.1.2",

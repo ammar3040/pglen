@@ -9,6 +9,7 @@ import type {
   TrackerStatus,
   ChangeEventRecord,
 } from '../../server/types';
+import { isTauriRuntime, tauriInvoke } from '../tauri-bridge';
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -26,9 +27,15 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getConnections: () => apiFetch<{ connections: SafeConnectionProfile[] }>('/api/connections'),
+  getConnections: async () => {
+    if (isTauriRuntime()) {
+      const connections = await tauriInvoke<SafeConnectionProfile[]>('get_connections');
+      return { connections };
+    }
+    return apiFetch<{ connections: SafeConnectionProfile[] }>('/api/connections');
+  },
 
-  saveConnection: (input: {
+  saveConnection: async (input: {
     id: EnvId;
     label?: string;
     tier?: 'local' | 'staging' | 'live' | 'custom';
@@ -39,13 +46,18 @@ export const api = {
     user?: string;
     password?: string;
     sslMode?: SslMode;
-  }) =>
-    apiFetch<{ connection: SafeConnectionProfile }>('/api/connections', {
+  }) => {
+    if (isTauriRuntime()) {
+      const connection = await tauriInvoke<SafeConnectionProfile>('save_connection', { input });
+      return { connection };
+    }
+    return apiFetch<{ connection: SafeConnectionProfile }>('/api/connections', {
       method: 'POST',
       body: JSON.stringify(input),
-    }),
+    });
+  },
 
-  testConnection: (input: {
+  testConnection: async (input: {
     envId?: EnvId;
     connectionString?: string;
     host?: string;
@@ -54,8 +66,18 @@ export const api = {
     user?: string;
     password?: string;
     sslMode?: SslMode;
-  }) =>
-    apiFetch<{
+  }) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{
+        ok: boolean;
+        version?: string;
+        currentDatabase?: string;
+        currentUser?: string;
+        trackerInstalled?: boolean;
+        error?: string;
+      }>('test_connection', { input });
+    }
+    return apiFetch<{
       ok: boolean;
       version?: string;
       currentDatabase?: string;
@@ -65,14 +87,22 @@ export const api = {
     }>('/api/connections/test', {
       method: 'POST',
       body: JSON.stringify(input),
-    }),
+    });
+  },
 
-  listTables: (env: EnvId, windowMinutes: number) =>
-    apiFetch<{ trackerInstalled: boolean; tables: TableSummary[] }>(
+  listTables: async (env: EnvId, windowMinutes: number) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{ trackerInstalled: boolean; tables: TableSummary[] }>('list_tables', {
+        env,
+        windowMinutes,
+      });
+    }
+    return apiFetch<{ trackerInstalled: boolean; tables: TableSummary[] }>(
       `/api/tables?env=${encodeURIComponent(env)}&windowMinutes=${windowMinutes}`,
-    ),
+    );
+  },
 
-  getTableRows: (params: {
+  getTableRows: async (params: {
     env: EnvId;
     schema: string;
     table: string;
@@ -85,6 +115,9 @@ export const api = {
     sortDir?: 'asc' | 'desc';
     ignoreTs?: boolean;
   }) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<TableRowsResponse>('get_table_rows', { params });
+    }
     const q = new URLSearchParams({
       env: params.env,
       schema: params.schema,
@@ -101,12 +134,19 @@ export const api = {
     return apiFetch<TableRowsResponse>(`/api/table-rows?${q.toString()}`);
   },
 
-  getRowHistory: (env: EnvId, schema: string, table: string, pk: string) =>
-    apiFetch<{ events: ChangeEventRecord[]; auditEvents: Array<Record<string, unknown>> }>(
+  getRowHistory: async (env: EnvId, schema: string, table: string, pk: string) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{ events: ChangeEventRecord[]; auditEvents: Array<Record<string, unknown>> }>(
+        'get_row_history',
+        { env, schema, table, pk },
+      );
+    }
+    return apiFetch<{ events: ChangeEventRecord[]; auditEvents: Array<Record<string, unknown>> }>(
       `/api/row-history?env=${encodeURIComponent(env)}&schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(table)}&pk=${encodeURIComponent(pk)}`,
-    ),
+    );
+  },
 
-  getTimeline: (params: {
+  getTimeline: async (params: {
     env: EnvId;
     windowMinutes: number;
     source?: ChangeSource | 'all';
@@ -114,6 +154,11 @@ export const api = {
     schema?: string;
     excludeSessions?: boolean;
   }) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{ trackerInstalled: boolean; events: ChangeEventRecord[] }>('get_timeline', {
+        params,
+      });
+    }
     const q = new URLSearchParams({
       env: params.env,
       windowMinutes: String(params.windowMinutes),
@@ -125,30 +170,63 @@ export const api = {
     return apiFetch<{ trackerInstalled: boolean; events: ChangeEventRecord[] }>(`/api/timeline?${q.toString()}`);
   },
 
-  getTrackerStatus: (env: EnvId) =>
-    apiFetch<{ status: TrackerStatus; installSql: string; uninstallSql: string }>(
+  getTrackerStatus: async (env: EnvId) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{ status: TrackerStatus; installSql: string; uninstallSql: string }>(
+        'get_tracker_status',
+        { env },
+      );
+    }
+    return apiFetch<{ status: TrackerStatus; installSql: string; uninstallSql: string }>(
       `/api/tracker/status?env=${encodeURIComponent(env)}`,
-    ),
+    );
+  },
 
-  attachTable: (envId: EnvId, schema: string, table: string) =>
-    apiFetch<{ pkSpec: string; status: TrackerStatus }>('/api/tracker/attach-table', {
+  attachTable: async (envId: EnvId, schema: string, table: string) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{ pkSpec: string; status: TrackerStatus }>('attach_table', {
+        envId,
+        schema,
+        table,
+      });
+    }
+    return apiFetch<{ pkSpec: string; status: TrackerStatus }>('/api/tracker/attach-table', {
       method: 'POST',
       body: JSON.stringify({ envId, schema, table }),
-    }),
+    });
+  },
 
-  installTracker: (envId: EnvId) =>
-    apiFetch<{ attachedCount: number; skippedCount: number; status: TrackerStatus }>('/api/tracker/install', {
+  installTracker: async (envId: EnvId) => {
+    if (isTauriRuntime()) {
+      return tauriInvoke<{ attachedCount: number; skippedCount: number; status: TrackerStatus }>(
+        'install_tracker',
+        { envId, confirm: true },
+      );
+    }
+    return apiFetch<{ attachedCount: number; skippedCount: number; status: TrackerStatus }>(
+      '/api/tracker/install',
+      {
+        method: 'POST',
+        body: JSON.stringify({ envId, confirm: true }),
+      },
+    );
+  },
+
+  uninstallTracker: async (envId: EnvId) => {
+    if (isTauriRuntime()) {
+      const status = await tauriInvoke<TrackerStatus>('uninstall_tracker', {
+        envId,
+        confirm: true,
+      });
+      return { status };
+    }
+    return apiFetch<{ status: TrackerStatus }>('/api/tracker/uninstall', {
       method: 'POST',
       body: JSON.stringify({ envId, confirm: true }),
-    }),
+    });
+  },
 
-  uninstallTracker: (envId: EnvId) =>
-    apiFetch<{ status: TrackerStatus }>('/api/tracker/uninstall', {
-      method: 'POST',
-      body: JSON.stringify({ envId, confirm: true }),
-    }),
-
-  updateTrackerSettings: (input: {
+  updateTrackerSettings: async (input: {
     envId: EnvId;
     mysqlSyncRoles?: string[];
     mysqlSyncAppRegex?: string;
@@ -156,9 +234,14 @@ export const api = {
     appRoles?: string[];
     appNameRegex?: string;
     retentionDays?: number;
-  }) =>
-    apiFetch<{ status: TrackerStatus }>('/api/tracker/settings', {
+  }) => {
+    if (isTauriRuntime()) {
+      const status = await tauriInvoke<TrackerStatus>('update_tracker_settings', { input });
+      return { status };
+    }
+    return apiFetch<{ status: TrackerStatus }>('/api/tracker/settings', {
       method: 'POST',
       body: JSON.stringify(input),
-    }),
+    });
+  },
 };

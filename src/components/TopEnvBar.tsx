@@ -112,6 +112,7 @@ export function TopEnvBar({
   return (
     <header
       className={`titlebar${isDesktop ? ' is-desktop' : ''}${isMac ? ' is-mac' : ''}`}
+      data-tauri-drag-region={isDesktop ? '' : undefined}
       onDoubleClick={handleTitlebarDoubleClick}
     >
       {isMac && (
@@ -160,7 +161,7 @@ export function TopEnvBar({
         {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
       </button>
 
-      <div className="brand">
+      <div className="brand" data-tauri-drag-region={isDesktop ? '' : undefined}>
         <img src={pgLensLogo} alt="" width={24} height={26} draggable={false} />
         <span className="brand-name">
           Pg<span>Lens</span>
@@ -201,7 +202,7 @@ export function TopEnvBar({
         )}
       </div>
 
-      <div className="spacer" />
+      <div className="spacer" data-tauri-drag-region={isDesktop ? '' : undefined} />
 
       <div className="tb-actions">
         <select
