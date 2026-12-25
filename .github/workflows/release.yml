@@ -1,5 +1,5 @@
 name: Build PgLens release
-run-name: PgLens ${{ inputs.version || github.ref_name }} ${{ inputs.request_id || github.run_id }}
+run-name: PgLens ${{ inputs.version || github.ref_name }} ${{ inputs.only_os || 'all' }} ${{ inputs.request_id || github.run_id }}
 on:
   push:
     tags:
@@ -14,18 +14,24 @@ on:
         description: Release command correlation ID
         required: true
         type: string
+      only_os:
+        description: Optional single OS runner (all, windows-latest, ubuntu-22.04, macos-15)
+        required: false
+        default: all
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: pglens-release-${{ inputs.version || github.ref_name }}
+  group: pglens-release-${{ inputs.version || github.ref_name }}-${{ inputs.only_os || 'all' }}
   cancel-in-progress: false
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-latest]
+        os: ${{ (inputs.only_os && inputs.only_os != 'all') && fromJSON(format('["{0}"]', inputs.only_os)) || fromJSON('["windows-latest", "ubuntu-22.04", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,6 +47,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
+          ONLY_OS: ${{ inputs.only_os }}
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -n "$INPUT_VERSION" ]; then
@@ -50,7 +57,7 @@ jobs:
           fi
           VERSION="$VERSION" bun -e "import {validateVersion} from './scripts/release-lib.mjs'; validateVersion(process.env.VERSION)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${ONLY_OS:-all}" = "all" ] && gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "This release version already exists. Use a newer version."
             exit 1
           fi
@@ -79,22 +86,25 @@ jobs:
             release/${{ steps.ver.outputs.version }}/*.blockmap
             release/${{ steps.ver.outputs.version }}/latest*.yml
   publish-release:
+    if: always() && (needs.build.result == 'success' || needs.build.result == 'failure' || needs.build.result == 'cancelled')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: artifacts
           merge-multiple: true
-      - name: Publish GitHub Release with Windows, macOS & Linux direct installers
+      - name: Publish or update GitHub Release with all built OS installers
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           INPUT_VERSION: ${{ inputs.version }}
           REF_NAME: ${{ github.ref_name }}
           EVENT_NAME: ${{ github.event_name }}
+          ONLY_OS: ${{ inputs.only_os }}
           RELEASE_COMMIT: ${{ github.sha }}
         shell: bash
         run: |
@@ -103,11 +113,15 @@ jobs:
           else
             VERSION="${REF_NAME#v}"
           fi
+          if [ ! -d artifacts ] || [ -z "$(ls -A artifacts 2>/dev/null)" ]; then
+            echo "No build artifacts were produced."
+            exit 1
+          fi
           ls -la artifacts/
           NOTES="PgLens v$VERSION — Direct installers for Windows (.exe setup + portable), macOS (.dmg + .zip), and Linux (.deb + .AppImage). Existing apps automatically notify users and link to their OS download."
           if gh release view "v$VERSION" --repo "$GH_REPO" >/dev/null 2>&1; then
             gh release upload "v$VERSION" artifacts/* --clobber --repo "$GH_REPO"
-          elif [ "$EVENT_NAME" = "push" ]; then
+          elif [ "$EVENT_NAME" = "push" ] || [ "${ONLY_OS:-all}" != "all" ]; then
             gh release create "v$VERSION" artifacts/* --repo "$GH_REPO" --target "$RELEASE_COMMIT" --title "PgLens v$VERSION" --notes "$NOTES"
           else
             gh release create "v$VERSION" artifacts/* --repo "$GH_REPO" --target "$RELEASE_COMMIT" --draft --title "PgLens v$VERSION" --notes "$NOTES"
