@@ -37,15 +37,19 @@ try {
   lock = fs.openSync('.release.lock', 'wx');
   if (args.local) {
     if (!['win32', 'linux', 'darwin'].includes(process.platform)) throw new Error('Unsupported build OS.');
-    const hasMacSigning = Boolean(
-      process.env.CSC_LINK &&
-      process.env.APPLE_ID &&
-      process.env.APPLE_APP_SPECIFIC_PASSWORD &&
-      process.env.APPLE_TEAM_ID,
+    const hasNotarizeAuth = Boolean(
+      (process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID) ||
+      (process.env.APPLE_API_KEY && process.env.APPLE_API_KEY_ID && process.env.APPLE_API_ISSUER),
     );
+    const hasMacSigning = Boolean(process.env.CSC_LINK && hasNotarizeAuth);
     const hasWinSigning = Boolean(process.env.CSC_LINK);
+    if (process.platform === 'darwin' && args.ci && !hasMacSigning) {
+      throw new Error(
+        'macOS production releases require Apple Developer ID signing and notarization to pass Gatekeeper without malware warnings. Add MAC_CSC_LINK, MAC_CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, and APPLE_TEAM_ID in GitHub Actions Secrets (see RELEASING.md).',
+      );
+    }
     if (process.platform === 'darwin' && !hasMacSigning) {
-      console.log('No Apple signing/notarization secrets set — building unsigned macOS direct-install (.dmg + .zip).');
+      console.log('Local dev macOS build without Apple secrets — NOT suitable for public distribution (Gatekeeper will warn).');
       process.env.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
     }
     if (process.platform === 'win32' && !hasWinSigning) {
@@ -75,7 +79,16 @@ try {
         ...(process.platform === 'win32' && !hasWinSigning ? { win: { signExecutable: false } } : {}),
         ...(process.platform === 'darwin'
           ? hasMacSigning
-            ? { mac: { forceCodeSigning: true, notarize: true } }
+            ? {
+                mac: {
+                  forceCodeSigning: true,
+                  hardenedRuntime: true,
+                  gatekeeperAssess: true,
+                  entitlements: 'electron/entitlements.mac.plist',
+                  entitlementsInherit: 'electron/entitlements.mac.plist',
+                  notarize: true,
+                },
+              }
             : { mac: { identity: null, hardenedRuntime: false, notarize: false, gatekeeperAssess: false } }
           : {}),
       },

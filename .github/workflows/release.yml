@@ -70,9 +70,32 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: bun run app --local --ci --version "$VERSION"
+      - name: Verify macOS code signature, notarization staple, and Gatekeeper
+        if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DMG="$(ls release/"$VERSION"/*.dmg | head -n 1)"
+          echo "Validating notarization staple on $DMG"
+          xcrun stapler validate "$DMG"
+          echo "Assessing DMG with Gatekeeper (spctl)"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$DMG"
+          MOUNT_DIR="$(mktemp -d)"
+          hdiutil attach "$DMG" -mountpoint "$MOUNT_DIR" -nobrowse -readonly
+          trap 'hdiutil detach "$MOUNT_DIR" -quiet || true; rmdir "$MOUNT_DIR" || true' EXIT
+          APP="$(find "$MOUNT_DIR" -maxdepth 1 -name '*.app' | head -n 1)"
+          echo "Verifying strict code signature and entitlements on $APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign --display --entitlements - "$APP"
+          spctl --assess --type execute --verbose=4 "$APP"
       - uses: actions/upload-artifact@v4
         with:
           name: PgLens-${{ steps.ver.outputs.version }}-${{ matrix.os }}
